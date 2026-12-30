@@ -75,6 +75,80 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function createRouteShieldImage(
+  fill: string,
+  border: string,
+  outerStroke: string,
+): { width: number; height: number; data: Uint8ClampedArray } {
+  const w = 64;
+  const h = 36;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) };
+  }
+  const drawRoundRect = (x: number, y: number, rw: number, rh: number, r: number) => {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + rw - r, y);
+    ctx.quadraticCurveTo(x + rw, y, x + rw, y + r);
+    ctx.lineTo(x + rw, y + rh - r);
+    ctx.quadraticCurveTo(x + rw, y + rh, x + rw - r, y + rh);
+    ctx.lineTo(x + r, y + rh);
+    ctx.quadraticCurveTo(x, y + rh, x, y + rh - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  };
+  drawRoundRect(1, 1, w - 2, h - 2, 10);
+  ctx.fillStyle = outerStroke;
+  ctx.fill();
+  drawRoundRect(3, 3, w - 6, h - 6, 8);
+  ctx.fillStyle = border;
+  ctx.fill();
+  drawRoundRect(6, 6, w - 12, h - 12, 6);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  return { width: w, height: h, data: ctx.getImageData(0, 0, w, h).data };
+}
+
+const HK_TRUNK_ROUTES = ['1', '2', '3', '4', '5', '7', '8', '9', '10'];
+
+function buildHighwayShieldTextExpr(lang: Language): maplibregl.ExpressionSpecification {
+  const trunkLabel: maplibregl.ExpressionSpecification =
+    lang === 'en'
+      ? ['concat', 'Route ', ['to-string', ['get', 'ref']]]
+      : lang === 'zh-CN'
+        ? ['concat', ['to-string', ['get', 'ref']], '号干线']
+        : ['concat', ['to-string', ['get', 'ref']], '號幹線'];
+
+  return [
+    'match',
+    ['to-string', ['get', 'ref']],
+    HK_TRUNK_ROUTES,
+    trunkLabel,
+    ['to-string', ['get', 'ref']],
+  ];
+}
+
+function buildTrailShieldTextExpr(lang: Language): maplibregl.ExpressionSpecification {
+  return [
+    'match',
+    ['to-string', ['get', 'ref']],
+    'W',
+    lang === 'en' ? 'Wilson Tr.' : lang === 'zh-CN' ? '卫奕信径' : '衛奕信徑',
+    'M',
+    lang === 'en' ? 'MacLehose' : lang === 'zh-CN' ? '麦理浩径' : '麥理浩徑',
+    'H',
+    lang === 'en' ? 'HK Trail' : lang === 'zh-CN' ? '港岛径' : '港島徑',
+    'L',
+    lang === 'en' ? 'Lantau Tr.' : lang === 'zh-CN' ? '凤凰径' : '鳳凰徑',
+    ['concat', lang === 'en' ? 'Trail ' : '步道 ', ['to-string', ['get', 'ref']]],
+  ];
+}
+
 function vehicleSvg(mode: LiveRouteVehicle['mode']): string {
   if (mode === 'MTR' || mode === 'LRT') {
     return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="16" rx="3"/><path d="M4 11h16"/><path d="M12 3v8"/><circle cx="9" cy="15" r="1"/><circle cx="15" cy="15" r="1"/></svg>`;
@@ -135,6 +209,8 @@ export function TransitMap3D({
   onDragRef.current = onUserMapDrag;
   const onSelectMtrRef = useRef(onSelectMtrStation);
   onSelectMtrRef.current = onSelectMtrStation;
+  const langRef = useRef(lang);
+  langRef.current = lang;
 
   // Apply architectural 3D outline buildings + custom vector data layers after style loads
   const setupCustomLayers = useCallback(
@@ -154,9 +230,26 @@ export function TransitMap3D({
             layer.type === 'fill'
           ) {
             map.setPaintProperty(layer.id, 'fill-color', '#0d1726');
-          } else if (layer.type === 'line' && (layer.id.includes('road') || layer.id.includes('highway') || layer.id.includes('bridge') || layer.id.includes('tunnel'))) {
-            map.setPaintProperty(layer.id, 'line-color', '#1e293b');
-          } else if (layer.type === 'symbol') {
+          } else if (
+            layer.type === 'line' &&
+            (layer.id.includes('road') ||
+              layer.id.includes('highway') ||
+              layer.id.includes('bridge') ||
+              layer.id.includes('tunnel') ||
+              layer.id.includes('rail'))
+          ) {
+            if (layer.id.includes('tunnel')) {
+              map.setPaintProperty(layer.id, 'line-color', '#334155');
+            } else if (layer.id.includes('rail')) {
+              map.setPaintProperty(
+                layer.id,
+                'line-color',
+                layer.id.includes('dash') ? '#334155' : '#1e293b',
+              );
+            } else {
+              map.setPaintProperty(layer.id, 'line-color', '#1e293b');
+            }
+          } else if (layer.type === 'symbol' && !layer.id.includes('shield')) {
             try {
               map.setPaintProperty(layer.id, 'text-color', '#cbd5e1');
               map.setPaintProperty(layer.id, 'text-halo-color', '#080e1a');
@@ -165,6 +258,121 @@ export function TransitMap3D({
             }
           }
         }
+      }
+
+      // Register crisp retina 9-slice stretchable Hong Kong Highway & Trail Shields (replaces faint white squares!)
+      const shieldDefs: Array<{ id: string; fill: string; border: string; outer: string }> = [
+        // Authentic Hong Kong Strategic Trunk Route sign: Expressway Green + Golden-Yellow Rim
+        { id: 'hk-trunk-shield', fill: '#047857', border: '#facc15', outer: '#022c22' },
+        // Secondary / cross-border highway refs (e.g., G4, S3, G107)
+        {
+          id: 'hk-road-shield',
+          fill: isDark ? '#1e293b' : '#334155',
+          border: '#38bdf8',
+          outer: '#0f172a',
+        },
+        // Hiking trails (Wilson Trail W, MacLehose M, HK Trail H, Lantau L)
+        { id: 'hk-trail-shield', fill: '#14532d', border: '#4ade80', outer: '#052e16' },
+      ];
+      for (const def of shieldDefs) {
+        if (map.hasImage(def.id)) map.removeImage(def.id);
+        map.addImage(def.id, createRouteShieldImage(def.fill, def.border, def.outer), {
+          pixelRatio: 2,
+          stretchX: [[16, 48]],
+          stretchY: [[12, 24]],
+          content: [12, 8, 52, 28],
+        });
+      }
+
+      // Hide Positron's low-contrast white square shield layer and replace with legible HK route badges
+      for (const rawShieldId of ['highway-shield-non-us', 'highway-shield-us-interstate', 'road_shield_us']) {
+        if (map.getLayer(rawShieldId)) {
+          map.setLayoutProperty(rawShieldId, 'visibility', 'none');
+        }
+      }
+      for (const customShieldId of ['hk-highway-route-shields', 'hk-trail-shields']) {
+        if (map.getLayer(customShieldId)) map.removeLayer(customShieldId);
+      }
+
+      if (map.getSource('openmaptiles')) {
+        const beforeShieldAnchor = map.getLayer('highway-shield-non-us') ? 'highway-shield-non-us' : undefined;
+        map.addLayer(
+          {
+            id: 'hk-highway-route-shields',
+            type: 'symbol',
+            source: 'openmaptiles',
+            'source-layer': 'transportation_name',
+            minzoom: 10,
+            filter: [
+              'all',
+              ['has', 'ref'],
+              ['<=', ['get', 'ref_length'], 6],
+              ['match', ['geometry-type'], ['LineString', 'MultiLineString'], true, false],
+              ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary', 'tertiary'], true, false],
+            ],
+            layout: {
+              'symbol-placement': ['step', ['zoom'], 'point', 11, 'line'],
+              'symbol-spacing': 280,
+              'icon-image': [
+                'match',
+                ['to-string', ['get', 'ref']],
+                HK_TRUNK_ROUTES,
+                'hk-trunk-shield',
+                'hk-road-shield',
+              ],
+              'icon-text-fit': 'both',
+              'icon-text-fit-padding': [1.5, 4, 1.5, 4],
+              'icon-rotation-alignment': 'viewport',
+              'text-field': buildHighwayShieldTextExpr(langRef.current),
+              'text-font': ['Noto Sans Bold'],
+              'text-size': ['interpolate', ['linear'], ['zoom'], 10, 10, 14, 11.5],
+              'text-rotation-alignment': 'viewport',
+              'text-padding': 4,
+            },
+            paint: {
+              'text-color': '#ffffff',
+              'text-halo-color': '#022c22',
+              'text-halo-width': 0.6,
+            },
+          },
+          beforeShieldAnchor,
+        );
+
+        map.addLayer(
+          {
+            id: 'hk-trail-shields',
+            type: 'symbol',
+            source: 'openmaptiles',
+            'source-layer': 'transportation_name',
+            minzoom: 13.5,
+            filter: [
+              'all',
+              ['has', 'ref'],
+              ['<=', ['get', 'ref_length'], 4],
+              ['match', ['geometry-type'], ['LineString', 'MultiLineString'], true, false],
+              ['match', ['get', 'class'], ['path', 'track'], true, false],
+            ],
+            layout: {
+              'symbol-placement': 'line',
+              'symbol-spacing': 360,
+              'icon-image': 'hk-trail-shield',
+              'icon-text-fit': 'both',
+              'icon-text-fit-padding': [1, 3.5, 1, 3.5],
+              'icon-rotation-alignment': 'viewport',
+              'text-field': buildTrailShieldTextExpr(langRef.current),
+              'text-font': ['Noto Sans Bold'],
+              'text-size': 9.5,
+              'text-rotation-alignment': 'viewport',
+              'text-padding': 4,
+            },
+            paint: {
+              'text-color': '#ecfdf5',
+              'text-halo-color': '#052e16',
+              'text-halo-width': 0.5,
+            },
+          },
+          beforeShieldAnchor,
+        );
       }
 
       // Hide flat opaque 2D building fill so our 3D Outline Buildings shine cleanly
@@ -600,6 +808,18 @@ export function TransitMap3D({
       ]);
     }
   }, [buildingStyle, darkMode, styleLoaded]);
+
+  // Update highway & trail shield labels immediately when switching language (繁 / 简 / EN)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoaded) return;
+    if (map.getLayer('hk-highway-route-shields')) {
+      map.setLayoutProperty('hk-highway-route-shields', 'text-field', buildHighwayShieldTextExpr(lang));
+    }
+    if (map.getLayer('hk-trail-shields')) {
+      map.setLayoutProperty('hk-trail-shields', 'text-field', buildTrailShieldTextExpr(lang));
+    }
+  }, [lang, styleLoaded]);
 
   // Cursor hint when pickLocationMode is active
   useEffect(() => {
