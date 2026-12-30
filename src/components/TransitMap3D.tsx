@@ -25,6 +25,10 @@ import {
   samplePolylineAtRatio,
 } from '../utils/geometry3d';
 import { smoothAngleDeg } from '../utils/geo';
+import {
+  create3DHumanAvatarHtml,
+  createGroundCompassConeHtml,
+} from '../utils/userAvatarMarker';
 
 interface TransitMap3DProps {
   darkMode: boolean;
@@ -116,6 +120,7 @@ export function TransitMap3D({
 
   const stopMarkersRef = useRef<maplibregl.Marker[]>([]);
   const vehicleMarkersRef = useRef<{ marker: maplibregl.Marker; vehicle: LiveRouteVehicle }[]>([]);
+  const userConeMarkerRef = useRef<maplibregl.Marker | null>(null);
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
   const cameraMarkersRef = useRef<maplibregl.Marker[]>([]);
   const popupRef = useRef<maplibregl.Popup | null>(null);
@@ -555,6 +560,8 @@ export function TransitMap3D({
       vehicleMarkersRef.current = [];
       cameraMarkersRef.current.forEach((m) => m.remove());
       cameraMarkersRef.current = [];
+      userConeMarkerRef.current?.remove();
+      userConeMarkerRef.current = null;
       userMarkerRef.current?.remove();
       userMarkerRef.current = null;
       popupRef.current?.remove();
@@ -1002,47 +1009,46 @@ export function TransitMap3D({
     );
   }, [walkRoute, styleLoaded]);
 
-  // Render Real-Time User GPS + Live Compass Beam (and Heading-Up 3D camera follow!)
+  // Render Real-Time User GPS as a 3D Standing Human Figurine + Flat Ground Compass Beam!
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleLoaded) return;
 
     if (!userPosition) {
+      userConeMarkerRef.current?.remove();
+      userConeMarkerRef.current = null;
       userMarkerRef.current?.remove();
       userMarkerRef.current = null;
       return;
     }
 
     const hasHeading = userPosition.headingDeg !== null && Number.isFinite(userPosition.headingDeg);
-    const rot = hasHeading ? userPosition.headingDeg! : 0;
+    const isMoving = (userPosition.speedMps ?? 0) > 0.4;
 
-    const el = document.createElement('div');
-    el.innerHTML = `
-      <div style="position:relative;width:82px;height:82px;display:flex;align-items:center;justify-content:center;pointer-events:none;">
-        ${
-          hasHeading
-            ? `<div style="position:absolute;inset:0;transform:rotate(${rot}deg);transition:transform 0.2s linear;display:flex;align-items:flex-start;justify-content:center;">
-                <svg width="82" height="82" viewBox="0 0 82 82">
-                  <defs>
-                    <radialGradient id="hk3dBeam" cx="50%" cy="50%" r="50%">
-                      <stop offset="0%" stop-color="#0ea5e9" stop-opacity="0.78"/>
-                      <stop offset="70%" stop-color="#38bdf8" stop-opacity="0.28"/>
-                      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
-                    </radialGradient>
-                  </defs>
-                  <path d="M41 41 L19 5 A41 41 0 0 1 63 5 Z" fill="url(#hk3dBeam)" />
-                  <polygon points="41,9 36,19 46,19" fill="#0ea5e9" stroke="#ffffff" stroke-width="1.5" />
-                </svg>
-              </div>`
-            : ''
-        }
-        <span class="hk-pulse-ring" style="position:absolute;width:24px;height:24px;border-radius:9999px;background:#2563eb;opacity:0.5;"></span>
-        <span style="position:relative;z-index:2;width:18px;height:18px;border-radius:9999px;background:#2563eb;border:3px solid #ffffff;box-shadow:0 2px 12px rgba(37,99,235,0.7);"></span>
-      </div>
-    `;
+    // 1. Ground-flat compass beam & pulsing spot (`pitchAlignment: 'map'` lies naturally on the road!)
+    const coneEl = document.createElement('div');
+    coneEl.innerHTML = createGroundCompassConeHtml(userPosition.headingDeg, 104);
+    userConeMarkerRef.current?.remove();
+    userConeMarkerRef.current = new maplibregl.Marker({
+      element: coneEl,
+      anchor: 'center',
+      rotationAlignment: 'map',
+      pitchAlignment: 'map',
+    })
+      .setLngLat([userPosition.lng, userPosition.lat])
+      .addTo(map);
 
+    // 2. Upright standing 3D Human Figurine (`pitchAlignment: 'viewport'` stays standing tall in 3D!)
+    const humanEl = document.createElement('div');
+    humanEl.innerHTML = create3DHumanAvatarHtml(lang, isMoving);
     userMarkerRef.current?.remove();
-    userMarkerRef.current = new maplibregl.Marker({ element: el, rotationAlignment: 'map' })
+    userMarkerRef.current = new maplibregl.Marker({
+      element: humanEl,
+      anchor: 'bottom',
+      offset: [0, 6],
+      rotationAlignment: 'viewport',
+      pitchAlignment: 'viewport',
+    })
       .setLngLat([userPosition.lng, userPosition.lat])
       .addTo(map);
 
@@ -1050,12 +1056,12 @@ export function TransitMap3D({
       map.easeTo({
         center: [userPosition.lng, userPosition.lat],
         bearing: hasHeading ? userPosition.headingDeg! : map.getBearing(),
-        pitch: 60,
-        zoom: Math.max(map.getZoom(), 16.2),
+        pitch: 62,
+        zoom: Math.max(map.getZoom(), 16.3),
         duration: 450,
       });
     }
-  }, [userPosition, followMe, isTouring, styleLoaded]);
+  }, [userPosition, followMe, isTouring, styleLoaded, lang]);
 
   // Pan on explicit focusPoint
   useEffect(() => {

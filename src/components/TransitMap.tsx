@@ -17,6 +17,7 @@ import type {
 import type { MtrNetworkOverlay } from '../services/api';
 import { pickLang } from '../i18n';
 import { formatDistance } from '../utils/geo';
+import { create2DHumanWithCompassHtml } from '../utils/userAvatarMarker';
 
 interface TransitMapProps {
   darkMode: boolean;
@@ -840,8 +841,7 @@ export function TransitMap({
     }
 
     const radius = Math.min(Math.max(userPosition.accuracyMeters || 25, 12), 450);
-    const hasHeading = userPosition.headingDeg !== null && Number.isFinite(userPosition.headingDeg);
-    const rot = hasHeading ? userPosition.headingDeg! : 0;
+    const isMoving = (userPosition.speedMps ?? 0) > 0.4;
 
     if (userAccuracyCircleRef.current) {
       userAccuracyCircleRef.current.setLatLng([userPosition.lat, userPosition.lng]);
@@ -849,7 +849,7 @@ export function TransitMap({
     } else {
       userAccuracyCircleRef.current = L.circle([userPosition.lat, userPosition.lng], {
         radius,
-        color: '#2563eb',
+        color: '#0284c7',
         fillColor: '#38bdf8',
         fillOpacity: 0.14,
         weight: 1.5,
@@ -857,46 +857,11 @@ export function TransitMap({
       }).addTo(group);
     }
 
-    const iconHtml = `
-      <div style="position:relative;width:84px;height:84px;display:flex;align-items:center;justify-content:center;pointer-events:none;">
-        ${
-          hasHeading
-            ? `
-          <div style="
-            position:absolute;inset:0;
-            transform:rotate(${rot}deg);
-            transition:transform 0.22s linear;
-            display:flex;align-items:flex-start;justify-content:center;
-          ">
-            <svg width="84" height="84" viewBox="0 0 84 84">
-              <defs>
-                <radialGradient id="hkCompassBeam" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stop-color="#0284c7" stop-opacity="0.72"/>
-                  <stop offset="70%" stop-color="#38bdf8" stop-opacity="0.28"/>
-                  <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
-                </radialGradient>
-              </defs>
-              <path d="M42 42 L20 6 A42 42 0 0 1 64 6 Z" fill="url(#hkCompassBeam)" />
-              <polygon points="42,10 37,20 47,20" fill="#0284c7" stroke="#ffffff" stroke-width="1.5" />
-            </svg>
-          </div>`
-            : ''
-        }
-        <span class="hk-pulse-ring" style="position:absolute;width:24px;height:24px;border-radius:9999px;background:#2563eb;opacity:0.45;"></span>
-        <span style="
-          position:relative;z-index:2;
-          width:18px;height:18px;border-radius:9999px;
-          background:#2563eb;border:3px solid #ffffff;
-          box-shadow:0 2px 10px rgba(37,99,235,0.65);
-        "></span>
-      </div>
-    `;
-
     const icon = L.divIcon({
       className: '',
-      iconSize: [84, 84],
-      iconAnchor: [42, 42],
-      html: iconHtml,
+      iconSize: [104, 104],
+      iconAnchor: [52, 52],
+      html: create2DHumanWithCompassHtml(userPosition.headingDeg, lang, isMoving),
     });
 
     if (userMarkerRef.current) {
@@ -912,7 +877,7 @@ export function TransitMap({
     if (followMe) {
       map.panTo([userPosition.lat, userPosition.lng], { animate: true, duration: 0.45 });
     }
-  }, [userPosition, followMe]);
+  }, [userPosition, followMe, lang]);
 
   // Pan map when explicit focusPoint changes
   useEffect(() => {
