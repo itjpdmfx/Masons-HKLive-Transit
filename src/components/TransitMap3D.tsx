@@ -1,0 +1,1254 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import * as maplibregl from 'maplibre-gl';
+import { Box, Compass, Minus, Pause, Play, Plus, RotateCw, Layers } from 'lucide-react';
+
+// Serve MapLibre v6 ESM worker from /maplibre-gl-worker.js with guaranteed JS MIME type
+maplibregl.setWorkerUrl('/maplibre-gl-worker.js');
+import type {
+  EtaItem,
+  Language,
+  LiveRouteVehicle,
+  LiveUserPosition,
+  RouteDetailResponse,
+  RouteLiveDynamicsResponse,
+  SpeedCamera,
+  TrafficDetectorPoint,
+  TrafficLevel,
+  UnifiedStop,
+  WalkRouteResponse,
+} from '../../shared/types';
+import type { MtrNetworkOverlay } from '../services/api';
+import { pickLang } from '../i18n';
+import {
+  createPillarPolygon,
+  polylineToRibbonPolygon,
+  samplePolylineAtRatio,
+} from '../utils/geometry3d';
+import { smoothAngleDeg } from '../utils/geo';
+
+interface TransitMap3DProps {
+  darkMode: boolean;
+  lang: Language;
+  routeDetail: RouteDetailResponse | null;
+  routeDynamics: RouteLiveDynamicsResponse | null;
+  showDynamicRouteTraffic: boolean;
+  selectedStop: UnifiedStop | null;
+  destinationStop: UnifiedStop | null;
+  activeEtas: EtaItem[];
+  mtrNetwork: MtrNetworkOverlay | null;
+  showMtrNetwork: boolean;
+  trafficDetectors: TrafficDetectorPoint[];
+  showTrafficLayer: boolean;
+  speedCameras: SpeedCamera[];
+  showCameraLayer: boolean;
+  userPosition: LiveUserPosition | null;
+  followMe: boolean;
+  onUserMapDrag: () => void;
+  walkRoute: WalkRouteResponse | null;
+  pickLocationMode: boolean;
+  onPickManualLocation: (lat: number, lng: number) => void;
+  focusPoint: { lat: number; lng: number; zoom?: number; ts: number } | null;
+  isDesktop: boolean;
+  onSelectStop: (stop: UnifiedStop) => void;
+  onSelectMtrStation: (stationCode: string, lineCode: string) => void;
+}
+
+const TRAFFIC_HEX: Record<TrafficLevel, string> = {
+  smooth: '#10b981',
+  moderate: '#f59e0b',
+  congested: '#ef4444',
+};
+
+const EMPTY_FC: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
+
+type BuildingStyleMode = 'outline' | 'blueprint';
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function vehicleSvg(mode: LiveRouteVehicle['mode']): string {
+  if (mode === 'MTR' || mode === 'LRT') {
+    return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="16" rx="3"/><path d="M4 11h16"/><path d="M12 3v8"/><circle cx="9" cy="15" r="1"/><circle cx="15" cy="15" r="1"/></svg>`;
+  }
+  return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6v6"/><path d="M15 6v6"/><path d="M2 12h19.6"/><path d="M18 18h3s.5-1.7.8-2.8c.1-.4.2-.8.2-1.2 0-.4-.1-.8-.2-1.2l-1.4-5C20.1 6.8 19.1 6 18 6H4a2 2 0 0 0-2 2v10h3"/><circle cx="7" cy="18" r="2"/><path d="M9 18h5"/><circle cx="16" cy="18" r="2"/></svg>`;
+}
+
+export function TransitMap3D({
+  darkMode,
+  lang,
+  routeDetail,
+  routeDynamics,
+  showDynamicRouteTraffic,
+  selectedStop,
+  destinationStop,
+  mtrNetwork,
+  showMtrNetwork,
+  trafficDetectors,
+  showTrafficLayer,
+  speedCameras,
+  showCameraLayer,
+  userPosition,
+  followMe,
+  onUserMapDrag,
+  walkRoute,
+  pickLocationMode,
+  onPickManualLocation,
+  focusPoint,
+  isDesktop,
+  onSelectStop,
+  onSelectMtrStation,
+}: TransitMap3DProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const [styleLoaded, setStyleLoaded] = useState(false);
+
+  // 3D Immersive UI controls
+  const [buildingStyle, setBuildingStyle] = useState<BuildingStyleMode>('outline');
+  const [pitchPreset, setPitchPreset] = useState<62 | 45 | 0>(62);
+  const [isTouring, setIsTouring] = useState(false);
+  const [tourProgress, setTourProgress] = useState(0); // 0..1
+  const [tourSpeed, setTourSpeed] = useState<1 | 2>(1);
+
+  const stopMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const vehicleMarkersRef = useRef<{ marker: maplibregl.Marker; vehicle: LiveRouteVehicle }[]>([]);
+  const userMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const cameraMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const popupRef = useRef<maplibregl.Popup | null>(null);
+  const tourBearingRef = useRef<number | null>(null);
+
+  // Keep latest callbacks in refs so map event handlers never go stale
+  const pickModeRef = useRef(pickLocationMode);
+  pickModeRef.current = pickLocationMode;
+  const onPickRef = useRef(onPickManualLocation);
+  onPickRef.current = onPickManualLocation;
+  const onDragRef = useRef(onUserMapDrag);
+  onDragRef.current = onUserMapDrag;
+  const onSelectMtrRef = useRef(onSelectMtrStation);
+  onSelectMtrRef.current = onSelectMtrStation;
+
+  // Apply architectural 3D outline buildings + custom vector data layers after style loads
+  const setupCustomLayers = useCallback(
+    (map: maplibregl.Map, isDark: boolean, bStyle: BuildingStyleMode) => {
+      const style = map.getStyle();
+      if (!style) return;
+
+      // Restyle basemap colors smoothly for dark mode (since OpenFreeMap positron is light)
+      if (isDark) {
+        for (const layer of style.layers ?? []) {
+          if (layer.id === 'background' && layer.type === 'background') {
+            map.setPaintProperty(layer.id, 'background-color', '#080e1a');
+          } else if (layer.id.includes('water') && layer.type === 'fill') {
+            map.setPaintProperty(layer.id, 'fill-color', '#0b1b33');
+          } else if (
+            (layer.id.includes('landuse') || layer.id.includes('landcover') || layer.id.includes('park')) &&
+            layer.type === 'fill'
+          ) {
+            map.setPaintProperty(layer.id, 'fill-color', '#0d1726');
+          } else if (layer.type === 'line' && (layer.id.includes('road') || layer.id.includes('highway') || layer.id.includes('bridge') || layer.id.includes('tunnel'))) {
+            map.setPaintProperty(layer.id, 'line-color', '#1e293b');
+          } else if (layer.type === 'symbol') {
+            try {
+              map.setPaintProperty(layer.id, 'text-color', '#cbd5e1');
+              map.setPaintProperty(layer.id, 'text-halo-color', '#080e1a');
+            } catch {
+              // ignore non-text symbol layers
+            }
+          }
+        }
+      }
+
+      // Hide flat opaque 2D building fill so our 3D Outline Buildings shine cleanly
+      if (map.getLayer('building')) {
+        map.setPaintProperty('building', 'fill-opacity', isDark ? 0.03 : 0.04);
+      }
+
+      const firstLabelId = style.layers?.find((l: maplibregl.LayerSpecification) => l.type === 'symbol')?.id;
+
+      const outlineColor = isDark ? '#38bdf8' : '#0284c7';
+      const roofRimColor = isDark ? '#7dd3fc' : '#0369a1';
+      const ghostOpacity = bStyle === 'outline' ? (isDark ? 0.14 : 0.11) : isDark ? 0.34 : 0.26;
+      const outlineOpacity = bStyle === 'outline' ? (isDark ? 0.85 : 0.72) : isDark ? 0.55 : 0.45;
+
+      // Remove previous custom building layers if switching style
+      for (const lid of [
+        'hk-bldg-footprint-outline',
+        'hk-bldg-wireframe-body',
+        'hk-bldg-mid-contour',
+        'hk-bldg-roof-rim',
+      ]) {
+        if (map.getLayer(lid)) map.removeLayer(lid);
+      }
+
+      if (map.getSource('openmaptiles')) {
+        // 1. Crisp Architectural Footprint Outline (ground base wireframe)
+        map.addLayer(
+          {
+            id: 'hk-bldg-footprint-outline',
+            type: 'line',
+            source: 'openmaptiles',
+            'source-layer': 'building',
+            minzoom: 13,
+            paint: {
+              'line-color': outlineColor,
+              'line-opacity': ['interpolate', ['linear'], ['zoom'], 13, 0.22, 15, outlineOpacity],
+              'line-width': ['interpolate', ['linear'], ['zoom'], 13, 0.6, 16, 1.35],
+            },
+          },
+          firstLabelId,
+        );
+
+        // 2. Ultra-Translucent Wireframe Ghost Volume (gives 3D height depth while staying see-through!)
+        map.addLayer(
+          {
+            id: 'hk-bldg-wireframe-body',
+            type: 'fill-extrusion',
+            source: 'openmaptiles',
+            'source-layer': 'building',
+            minzoom: 13,
+            filter: ['!=', ['get', 'hide_3d'], true],
+            paint: {
+              'fill-extrusion-color': isDark
+                ? [
+                    'interpolate',
+                    ['linear'],
+                    ['coalesce', ['get', 'render_height'], 18],
+                    0,
+                    '#0f172a',
+                    60,
+                    '#0c4a6e',
+                    180,
+                    '#0284c7',
+                  ]
+                : [
+                    'interpolate',
+                    ['linear'],
+                    ['coalesce', ['get', 'render_height'], 18],
+                    0,
+                    '#cbd5e1',
+                    60,
+                    '#93c5fd',
+                    180,
+                    '#38bdf8',
+                  ],
+              'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 18],
+              'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+              'fill-extrusion-opacity': ['interpolate', ['linear'], ['zoom'], 13, 0.04, 14.2, ghostOpacity],
+              'fill-extrusion-vertical-gradient': true,
+            },
+          },
+          firstLabelId,
+        );
+
+        // 3. Mid-height Architectural Contour Band on tall HK skyscrapers (>55m)
+        map.addLayer(
+          {
+            id: 'hk-bldg-mid-contour',
+            type: 'fill-extrusion',
+            source: 'openmaptiles',
+            'source-layer': 'building',
+            minzoom: 14,
+            filter: ['all', ['!=', ['get', 'hide_3d'], true], ['>', ['coalesce', ['get', 'render_height'], 0], 55]],
+            paint: {
+              'fill-extrusion-color': outlineColor,
+              'fill-extrusion-base': ['-', ['*', ['coalesce', ['get', 'render_height'], 60], 0.5], 0.7],
+              'fill-extrusion-height': ['*', ['coalesce', ['get', 'render_height'], 60], 0.5],
+              'fill-extrusion-opacity': isDark ? 0.52 : 0.35,
+            },
+          },
+          firstLabelId,
+        );
+
+        // 4. Crisp 3D Rooftop Outline Rim Cap (gives unmistakable 3D architectural outline silhouette!)
+        map.addLayer(
+          {
+            id: 'hk-bldg-roof-rim',
+            type: 'fill-extrusion',
+            source: 'openmaptiles',
+            'source-layer': 'building',
+            minzoom: 13.5,
+            filter: ['!=', ['get', 'hide_3d'], true],
+            paint: {
+              'fill-extrusion-color': roofRimColor,
+              'fill-extrusion-base': [
+                'max',
+                ['coalesce', ['get', 'render_min_height'], 0],
+                ['-', ['coalesce', ['get', 'render_height'], 18], 1.5],
+              ],
+              'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 18],
+              'fill-extrusion-opacity': ['interpolate', ['linear'], ['zoom'], 13.5, 0.2, 14.5, 0.88],
+            },
+          },
+          firstLabelId,
+        );
+      }
+
+      // Add GeoJSON sources for our transit, immersive 3D route, stop beacons, traffic, and walking path
+      const addSourceSafe = (id: string) => {
+        if (!map.getSource(id)) {
+          map.addSource(id, { type: 'geojson', data: EMPTY_FC });
+        }
+      };
+
+      addSourceSafe('mtr-network-lines');
+      addSourceSafe('mtr-network-stations');
+      addSourceSafe('traffic-detectors');
+      addSourceSafe('route-ground-lines');
+      addSourceSafe('route-3d-ribbons');
+      addSourceSafe('route-3d-pillars');
+      addSourceSafe('walk-route-line');
+      addSourceSafe('walk-3d-ribbon');
+
+      // MTR Network Background Overlay
+      if (!map.getLayer('mtr-net-lines-layer')) {
+        map.addLayer({
+          id: 'mtr-net-lines-layer',
+          type: 'line',
+          source: 'mtr-network-lines',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': ['get', 'color'],
+            'line-width': ['get', 'width'],
+            'line-opacity': ['get', 'opacity'],
+          },
+        });
+      }
+
+      if (!map.getLayer('mtr-net-stations-layer')) {
+        map.addLayer({
+          id: 'mtr-net-stations-layer',
+          type: 'circle',
+          source: 'mtr-network-stations',
+          paint: {
+            'circle-radius': ['get', 'radius'],
+            'circle-color': ['get', 'color'],
+            'circle-opacity': ['get', 'opacity'],
+            'circle-stroke-width': 1.5,
+            'circle-stroke-color': isDark ? '#0f172a' : '#ffffff',
+          },
+        });
+      }
+
+      // Strategic / Major Roads Traffic Detectors
+      if (!map.getLayer('traffic-detectors-layer')) {
+        map.addLayer({
+          id: 'traffic-detectors-layer',
+          type: 'circle',
+          source: 'traffic-detectors',
+          paint: {
+            'circle-radius': ['get', 'radius'],
+            'circle-color': ['get', 'color'],
+            'circle-opacity': 0.92,
+            'circle-stroke-width': 1.5,
+            'circle-stroke-color': '#ffffff',
+          },
+        });
+      }
+
+      // IMMERSIVE 3D ROUTE LAYER STACK:
+      // A. Luminous ground ambient glow beneath the elevated 3D route
+      if (!map.getLayer('route-glow-layer')) {
+        map.addLayer({
+          id: 'route-glow-layer',
+          type: 'line',
+          source: 'route-ground-lines',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': ['get', 'glowColor'],
+            'line-width': ['interpolate', ['linear'], ['zoom'], 11, 14, 16, 28],
+            'line-blur': 12,
+            'line-opacity': isDark ? 0.65 : 0.45,
+          },
+        });
+      }
+
+      // B. Crisp operator/journey street line underneath
+      if (!map.getLayer('route-casing-layer')) {
+        map.addLayer({
+          id: 'route-casing-layer',
+          type: 'line',
+          source: 'route-ground-lines',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': ['get', 'color'],
+            'line-width': ['interpolate', ['linear'], ['zoom'], 11, 5, 16, 9],
+            'line-opacity': 0.95,
+          },
+        });
+      }
+
+      // C. TRUE 3D FLOATING ELEVATED ROUTE RIBBON (fill-extrusion hovering above Hong Kong streets!)
+      if (!map.getLayer('route-3d-ribbon-layer')) {
+        map.addLayer({
+          id: 'route-3d-ribbon-layer',
+          type: 'fill-extrusion',
+          source: 'route-3d-ribbons',
+          paint: {
+            'fill-extrusion-color': ['get', 'color'],
+            'fill-extrusion-base': ['get', 'base'],
+            'fill-extrusion-height': ['get', 'height'],
+            'fill-extrusion-opacity': 0.92,
+            'fill-extrusion-vertical-gradient': true,
+          },
+        });
+      }
+
+      // D. TRUE 3D VERTICAL STOP BEACON PILLARS (rising from every bus stop / MTR station!)
+      if (!map.getLayer('route-3d-pillars-layer')) {
+        map.addLayer({
+          id: 'route-3d-pillars-layer',
+          type: 'fill-extrusion',
+          source: 'route-3d-pillars',
+          paint: {
+            'fill-extrusion-color': ['get', 'color'],
+            'fill-extrusion-base': 0,
+            'fill-extrusion-height': ['get', 'height'],
+            'fill-extrusion-opacity': 0.88,
+            'fill-extrusion-vertical-gradient': true,
+          },
+        });
+      }
+
+      // E. 3D Elevated Walking Guidance Path (from live user GPS to boarding stop)
+      if (!map.getLayer('walk-glow-layer')) {
+        map.addLayer({
+          id: 'walk-glow-layer',
+          type: 'line',
+          source: 'walk-route-line',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': '#38bdf8',
+            'line-width': 14,
+            'line-blur': 7,
+            'line-opacity': 0.5,
+          },
+        });
+      }
+      if (!map.getLayer('walk-3d-ribbon-layer')) {
+        map.addLayer({
+          id: 'walk-3d-ribbon-layer',
+          type: 'fill-extrusion',
+          source: 'walk-3d-ribbon',
+          paint: {
+            'fill-extrusion-color': '#0ea5e9',
+            'fill-extrusion-base': 1.5,
+            'fill-extrusion-height': 4.5,
+            'fill-extrusion-opacity': 0.92,
+          },
+        });
+      }
+      if (!map.getLayer('walk-dash-layer')) {
+        map.addLayer({
+          id: 'walk-dash-layer',
+          type: 'line',
+          source: 'walk-route-line',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': '#ffffff',
+            'line-width': 3,
+            'line-dasharray': [2, 2.5],
+            'line-opacity': 0.95,
+          },
+        });
+      }
+    },
+    [],
+  );
+
+  // Initialize MapLibre GL JS 3D WebGL Map
+  useEffect(() => {
+    if (!containerRef.current) return;
+    setStyleLoaded(false);
+
+    const map = new maplibregl.Map({
+      container: containerRef.current,
+      style: 'https://tiles.openfreemap.org/styles/positron',
+      center: [114.172, 22.308],
+      zoom: 14.2,
+      pitch: 62,
+      bearing: -18,
+      maxPitch: 75,
+      minZoom: 10,
+      maxZoom: 18.5,
+      dragPan: true,
+      dragRotate: true,
+      scrollZoom: true,
+      doubleClickZoom: true,
+      touchZoomRotate: true,
+      touchPitch: true,
+      cooperativeGestures: false,
+      attributionControl: false,
+    });
+
+    if (window.innerWidth >= 1024) {
+      map.addControl(
+        new maplibregl.NavigationControl({ visualizePitch: true, showCompass: true }),
+        'bottom-right',
+      );
+    }
+    map.addControl(
+      new maplibregl.AttributionControl({
+        compact: true,
+        customAttribution: '3D Outline: OpenFreeMap / OSM · Transit: DATA.GOV.HK',
+      }),
+      'bottom-right',
+    );
+
+    map.on('style.load', () => {
+      setupCustomLayers(map, darkMode, buildingStyle);
+      setStyleLoaded(true);
+    });
+
+    map.on('dragstart', () => {
+      onDragRef.current();
+      setIsTouring(false);
+    });
+
+    map.on('click', (e: maplibregl.MapMouseEvent) => {
+      if (pickModeRef.current) {
+        onPickRef.current(e.lngLat.lat, e.lngLat.lng);
+      }
+    });
+
+    map.on('click', 'mtr-net-stations-layer', (e: maplibregl.MapLayerMouseEvent) => {
+      const f = e.features?.[0];
+      if (!f?.properties) return;
+      const code = String(f.properties.code || '');
+      const line = String(f.properties.primaryLine || '');
+      if (code && line) onSelectMtrRef.current(code, line);
+    });
+
+    map.on('mouseenter', 'mtr-net-stations-layer', () => {
+      map.getCanvas().style.cursor = 'pointer';
+    });
+    map.on('mouseleave', 'mtr-net-stations-layer', () => {
+      map.getCanvas().style.cursor = pickModeRef.current ? 'crosshair' : '';
+    });
+
+    map.on('click', 'traffic-detectors-layer', (e: maplibregl.MapLayerMouseEvent) => {
+      const f = e.features?.[0];
+      if (!f?.properties) return;
+      const p = f.properties;
+      popupRef.current?.remove();
+      popupRef.current = new maplibregl.Popup({ closeButton: true, maxWidth: '240px' })
+        .setLngLat(e.lngLat)
+        .setHTML(
+          `<div style="padding:8px 10px;font-family:inherit;color:#0f172a;">
+            <div style="font-size:11px;font-weight:800;color:${escapeHtml(String(p.color))};">● ${escapeHtml(String(p.speed))} km/h</div>
+            <div style="font-size:12px;font-weight:700;margin-top:2px;">${escapeHtml(String(p.road))}</div>
+            <div style="font-size:10.5px;color:#64748b;margin-top:2px;">流量 ${escapeHtml(String(p.vol))} · 佔用率 ${escapeHtml(String(p.occ))}%</div>
+          </div>`,
+        )
+        .addTo(map);
+    });
+
+    mapRef.current = map;
+
+    return () => {
+      stopMarkersRef.current.forEach((m) => m.remove());
+      stopMarkersRef.current = [];
+      vehicleMarkersRef.current.forEach((v) => v.marker.remove());
+      vehicleMarkersRef.current = [];
+      cameraMarkersRef.current.forEach((m) => m.remove());
+      cameraMarkersRef.current = [];
+      userMarkerRef.current?.remove();
+      userMarkerRef.current = null;
+      popupRef.current?.remove();
+      map.remove();
+      mapRef.current = null;
+    };
+  }, [darkMode, setupCustomLayers]);
+
+  // Update building wireframe opacity dynamically when toggling Outline vs Blueprint Glass
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoaded) return;
+    const ghostOpacity = buildingStyle === 'outline' ? (darkMode ? 0.14 : 0.11) : darkMode ? 0.36 : 0.28;
+    const outlineOpacity = buildingStyle === 'outline' ? (darkMode ? 0.88 : 0.75) : darkMode ? 0.55 : 0.45;
+    if (map.getLayer('hk-bldg-wireframe-body')) {
+      map.setPaintProperty('hk-bldg-wireframe-body', 'fill-extrusion-opacity', [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        13,
+        0.04,
+        14.2,
+        ghostOpacity,
+      ]);
+    }
+    if (map.getLayer('hk-bldg-footprint-outline')) {
+      map.setPaintProperty('hk-bldg-footprint-outline', 'line-opacity', [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        13,
+        0.22,
+        15,
+        outlineOpacity,
+      ]);
+    }
+  }, [buildingStyle, darkMode, styleLoaded]);
+
+  // Cursor hint when pickLocationMode is active
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    map.getCanvas().style.cursor = pickLocationMode ? 'crosshair' : '';
+  }, [pickLocationMode]);
+
+  // Update MTR background network GeoJSON
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoaded) return;
+    const lineSrc = map.getSource('mtr-network-lines') as maplibregl.GeoJSONSource | undefined;
+    const stSrc = map.getSource('mtr-network-stations') as maplibregl.GeoJSONSource | undefined;
+    if (!lineSrc || !stSrc) return;
+
+    if (!showMtrNetwork || !mtrNetwork) {
+      lineSrc.setData(EMPTY_FC);
+      stSrc.setData(EMPTY_FC);
+      return;
+    }
+
+    const dimmed = Boolean(routeDetail);
+    const lineFeatures: GeoJSON.Feature[] = [];
+    for (const line of mtrNetwork.lines) {
+      if (line.coordinates.length >= 2) {
+        lineFeatures.push({
+          type: 'Feature',
+          properties: { color: line.color, width: dimmed ? 2.5 : 4, opacity: dimmed ? 0.25 : 0.78 },
+          geometry: { type: 'LineString', coordinates: line.coordinates.map(([lat, lng]) => [lng, lat]) },
+        });
+      }
+      for (const br of line.branches) {
+        if (br.length >= 2) {
+          lineFeatures.push({
+            type: 'Feature',
+            properties: { color: line.color, width: dimmed ? 2.5 : 4, opacity: dimmed ? 0.25 : 0.78 },
+            geometry: { type: 'LineString', coordinates: br.map(([lat, lng]) => [lng, lat]) },
+          });
+        }
+      }
+    }
+
+    const stationFeatures: GeoJSON.Feature[] = mtrNetwork.stations.map((st) => ({
+      type: 'Feature',
+      properties: {
+        code: st.code,
+        primaryLine: st.lines[0] || 'TWL',
+        color: mtrNetwork.lines.find((l) => l.code === st.lines[0])?.color ?? '#AC2E44',
+        radius: st.lines.length > 1 ? (dimmed ? 4 : 5.5) : dimmed ? 3 : 4,
+        opacity: dimmed ? 0.35 : 0.92,
+      },
+      geometry: { type: 'Point', coordinates: [st.lng, st.lat] },
+    }));
+
+    lineSrc.setData({ type: 'FeatureCollection', features: lineFeatures });
+    stSrc.setData({ type: 'FeatureCollection', features: stationFeatures });
+  }, [mtrNetwork, showMtrNetwork, routeDetail, styleLoaded]);
+
+  // Update Strategic Traffic Detectors layer
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoaded) return;
+    const src = map.getSource('traffic-detectors') as maplibregl.GeoJSONSource | undefined;
+    if (!src) return;
+    if (!showTrafficLayer || trafficDetectors.length === 0) {
+      src.setData(EMPTY_FC);
+      return;
+    }
+    src.setData({
+      type: 'FeatureCollection',
+      features: trafficDetectors.map((det) => ({
+        type: 'Feature',
+        properties: {
+          color:
+            det.status === 'congested'
+              ? '#ef4444'
+              : det.status === 'moderate'
+                ? '#f59e0b'
+                : det.status === 'smooth'
+                  ? '#10b981'
+                  : '#64748b',
+          radius: det.status === 'congested' ? 7 : 5,
+          speed: det.speedKmh ?? '--',
+          road: lang === 'en' ? det.roadNameEn : det.roadNameTc,
+          vol: det.volume ?? '--',
+          occ: det.occupancy ?? '--',
+        },
+        geometry: { type: 'Point', coordinates: [det.lng, det.lat] },
+      })),
+    });
+  }, [trafficDetectors, showTrafficLayer, lang, styleLoaded]);
+
+  // Update Speed Enforcement Cameras markers
+  useEffect(() => {
+    const map = mapRef.current;
+    cameraMarkersRef.current.forEach((m) => m.remove());
+    cameraMarkersRef.current = [];
+    if (!map || !styleLoaded || !showCameraLayer || speedCameras.length === 0) return;
+
+    for (const cam of speedCameras.slice(0, 180)) {
+      const el = document.createElement('div');
+      el.style.cssText =
+        'width:20px;height:20px;border-radius:5px;background:#1e293b;border:2px solid #f59e0b;color:#fbbf24;display:flex;align-items:center;justify-content:center;font-size:10px;box-shadow:0 2px 6px rgba(0,0,0,0.4);cursor:pointer;';
+      el.textContent = '📷';
+      el.title = lang === 'en' ? cam.locationEn : cam.locationTc;
+      const m = new maplibregl.Marker({ element: el }).setLngLat([cam.lng, cam.lat]).addTo(map);
+      cameraMarkersRef.current.push(m);
+    }
+  }, [speedCameras, showCameraLayer, lang, styleLoaded]);
+
+  // Render IMMERSIVE 3D ELEVATED ROUTE RIBBON + 3D VERTICAL STOP BEACONS + Floating Stop Markers
+  useEffect(() => {
+    const map = mapRef.current;
+    stopMarkersRef.current.forEach((m) => m.remove());
+    stopMarkersRef.current = [];
+    if (!map || !styleLoaded) return;
+
+    const lineSrc = map.getSource('route-ground-lines') as maplibregl.GeoJSONSource | undefined;
+    const ribbonSrc = map.getSource('route-3d-ribbons') as maplibregl.GeoJSONSource | undefined;
+    const pillarSrc = map.getSource('route-3d-pillars') as maplibregl.GeoJSONSource | undefined;
+    if (!lineSrc || !ribbonSrc || !pillarSrc) return;
+
+    if (!routeDetail) {
+      lineSrc.setData(EMPTY_FC);
+      ribbonSrc.setData(EMPTY_FC);
+      pillarSrc.setData(EMPTY_FC);
+      return;
+    }
+
+    const { route, stops, geometry } = routeDetail;
+    const routeColor = route.color || '#E31E24';
+    const hasSegments =
+      showDynamicRouteTraffic &&
+      routeDynamics &&
+      routeDynamics.routeId === route.id &&
+      routeDynamics.segments.length > 0;
+
+    const fromIdx = selectedStop
+      ? stops.findIndex((s) => s.stopId === selectedStop.stopId && s.mode === selectedStop.mode)
+      : -1;
+    const toIdx = destinationStop
+      ? stops.findIndex((s) => s.stopId === destinationStop.stopId && s.mode === destinationStop.mode)
+      : -1;
+    const hasJourney = fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx;
+    const spanMin = Math.min(fromIdx, toIdx);
+    const spanMax = Math.max(fromIdx, toIdx);
+
+    const lineFeatures: GeoJSON.Feature[] = [];
+    const ribbonFeatures: GeoJSON.Feature[] = [];
+
+    if (hasSegments) {
+      routeDynamics.segments.forEach((seg, idx) => {
+        if (seg.coordinates.length < 2) return;
+        const inJourney = hasJourney && idx >= spanMin && idx < spanMax;
+        const segColor = TRAFFIC_HEX[seg.status];
+
+        lineFeatures.push({
+          type: 'Feature',
+          properties: {
+            color: segColor,
+            glowColor: inJourney ? '#38bdf8' : segColor,
+          },
+          geometry: {
+            type: 'LineString',
+            coordinates: seg.coordinates.map(([lat, lng]) => [lng, lat]),
+          },
+        });
+
+        const poly = polylineToRibbonPolygon(seg.coordinates, inJourney ? 6.2 : 4.6);
+        if (poly) {
+          ribbonFeatures.push({
+            type: 'Feature',
+            properties: {
+              color: segColor,
+              base: inJourney ? 4.0 : 2.5,
+              height: inJourney ? 10.5 : 7.0,
+            },
+            geometry: { type: 'Polygon', coordinates: poly },
+          });
+        }
+      });
+    } else if (geometry.length >= 2) {
+      lineFeatures.push({
+        type: 'Feature',
+        properties: { color: routeColor, glowColor: routeColor },
+        geometry: {
+          type: 'LineString',
+          coordinates: geometry.map(([lat, lng]) => [lng, lat]),
+        },
+      });
+      const poly = polylineToRibbonPolygon(geometry, 5.0);
+      if (poly) {
+        ribbonFeatures.push({
+          type: 'Feature',
+          properties: { color: routeColor, base: 2.5, height: 7.5 },
+          geometry: { type: 'Polygon', coordinates: poly },
+        });
+      }
+    }
+
+    // 3D Vertical Stop Beacon Pillars rising cleanly from every stop along the route
+    const pillarFeatures: GeoJSON.Feature[] = stops.map((st, idx) => {
+      const isSel = selectedStop?.stopId === st.stopId && selectedStop?.mode === st.mode;
+      const isDest = destinationStop?.stopId === st.stopId && destinationStop?.mode === st.mode;
+      const isTerminal = idx === 0 || idx === stops.length - 1;
+      const color = isSel ? '#0ea5e9' : isDest ? '#8b5cf6' : isTerminal ? '#10b981' : routeColor;
+      const height = isSel || isDest ? 44 : isTerminal ? 30 : 18;
+      const radius = isSel || isDest ? 6.5 : isTerminal ? 5.2 : 3.8;
+      return {
+        type: 'Feature',
+        properties: { color, height },
+        geometry: { type: 'Polygon', coordinates: createPillarPolygon(st.lat, st.lng, radius, 8) },
+      };
+    });
+
+    lineSrc.setData({ type: 'FeatureCollection', features: lineFeatures });
+    ribbonSrc.setData({ type: 'FeatureCollection', features: ribbonFeatures });
+    pillarSrc.setData({ type: 'FeatureCollection', features: pillarFeatures });
+
+    // Interactive numbered floating stop markers
+    stops.forEach((st, idx) => {
+      const isSel = selectedStop?.stopId === st.stopId && selectedStop?.mode === st.mode;
+      const isDest = destinationStop?.stopId === st.stopId && destinationStop?.mode === st.mode;
+      const isStart = idx === 0;
+      const isEnd = idx === stops.length - 1;
+
+      const el = document.createElement('div');
+      const size = isSel || isDest ? 28 : isStart || isEnd ? 24 : 18;
+      const bg = isSel
+        ? '#0284c7'
+        : isDest
+          ? '#7c3aed'
+          : isStart
+            ? '#059669'
+            : isEnd
+              ? '#0f172a'
+              : darkMode
+                ? '#0f172a'
+                : '#ffffff';
+      const txtCol = isSel || isDest || isStart || isEnd ? '#ffffff' : darkMode ? '#f8fafc' : '#0f172a';
+      el.style.cssText = `
+        width:${size}px;height:${size}px;border-radius:9999px;
+        background:${bg};color:${txtCol};
+        border:2.5px solid ${isSel || isDest ? '#ffffff' : routeColor};
+        box-shadow:0 4px 12px rgba(15,23,42,0.4);
+        display:flex;align-items:center;justify-content:center;
+        font-size:${isSel || isDest ? '11px' : '9.5px'};font-weight:800;cursor:pointer;
+      `;
+      el.textContent = String(st.seq ?? idx + 1);
+      el.title = `#${st.seq ?? idx + 1} ${pickLang(lang, st.nameTc, st.nameSc, st.nameEn)}`;
+      el.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        onSelectStop(st);
+      });
+
+      const marker = new maplibregl.Marker({ element: el }).setLngLat([st.lng, st.lat]).addTo(map);
+      stopMarkersRef.current.push(marker);
+    });
+  }, [
+    routeDetail,
+    routeDynamics,
+    showDynamicRouteTraffic,
+    selectedStop,
+    destinationStop,
+    darkMode,
+    lang,
+    styleLoaded,
+    onSelectStop,
+  ]);
+
+  // Fit 3D camera cleanly when a new route is selected
+  const lastFittedIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoaded || !routeDetail) {
+      lastFittedIdRef.current = null;
+      setIsTouring(false);
+      return;
+    }
+    if (lastFittedIdRef.current === routeDetail.route.id) return;
+    lastFittedIdRef.current = routeDetail.route.id;
+    setIsTouring(false);
+    setTourProgress(0);
+
+    const pts =
+      routeDetail.geometry.length >= 2
+        ? routeDetail.geometry
+        : routeDetail.stops.map((s) => [s.lat, s.lng] as [number, number]);
+    if (pts.length >= 2) {
+      const bounds = new maplibregl.LngLatBounds();
+      for (const [lat, lng] of pts) bounds.extend([lng, lat]);
+      const mobileBottom = Math.min(Math.round(window.innerHeight * 0.54) + 50, window.innerHeight - 160);
+      map.fitBounds(bounds, {
+        padding: isDesktop
+          ? { top: 80, bottom: 80, left: 450, right: 60 }
+          : { top: 70, bottom: Math.max(mobileBottom, 260), left: 26, right: 26 },
+        pitch: pitchPreset,
+        bearing: -18,
+        maxZoom: 15.6,
+        duration: 900,
+      });
+    }
+  }, [routeDetail, isDesktop, styleLoaded, pitchPreset]);
+
+  // Render Live Gliding 3D Vehicles (MTR Trains, Buses, Minibuses, Light Rail)
+  useEffect(() => {
+    const map = mapRef.current;
+    vehicleMarkersRef.current.forEach((v) => v.marker.remove());
+    vehicleMarkersRef.current = [];
+
+    if (!map || !styleLoaded || !routeDetail || !routeDynamics) return;
+    if (routeDynamics.routeId !== routeDetail.route.id || routeDynamics.vehicles.length === 0) return;
+
+    const geom: [number, number][] =
+      routeDetail.geometry.length >= 2
+        ? routeDetail.geometry
+        : routeDetail.stops.map((s) => [s.lat, s.lng]);
+
+    const color = routeDetail.route.color || '#E31E24';
+    const createdAt = Date.now();
+    const list: { marker: maplibregl.Marker; vehicle: LiveRouteVehicle }[] = [];
+
+    for (const v of routeDynamics.vehicles) {
+      const dotColor = TRAFFIC_HEX[v.trafficStatus];
+      const isRev = v.direction === 'REVERSE';
+      const arrow = isRev ? '◀' : '▶';
+      const etaLabel = v.etaToNextStopMin < 0.7 ? '進站' : `${Math.round(v.etaToNextStopMin)}m`;
+
+      const el = document.createElement('div');
+      el.innerHTML = `
+        <div style="
+          display:inline-flex;align-items:center;gap:4px;
+          background:${isRev ? '#0f172a' : '#020617'};color:#ffffff;
+          border:2px solid ${isRev ? '#38bdf8' : color};
+          border-radius:9999px;padding:3px 8px;
+          font-size:10.5px;font-weight:800;white-space:nowrap;
+          box-shadow:0 8px 20px rgba(2,6,23,0.55);
+          transform:translateY(-8px);
+        ">
+          <span style="width:7px;height:7px;border-radius:9999px;background:${dotColor};box-shadow:0 0 8px ${dotColor};display:inline-block;"></span>
+          <span style="display:inline-flex;align-items:center;">${vehicleSvg(v.mode)}</span>
+          <span style="font-size:9px;opacity:0.85;">${arrow}</span>
+          <span style="color:#fde047;">${escapeHtml(etaLabel)}</span>
+        </div>
+      `;
+      el.title = `${routeDetail.route.operator} ${v.route} · ${v.directionLabelTc} · 下站 ${v.nextStopNameTc}`;
+
+      const marker = new maplibregl.Marker({ element: el }).setLngLat([v.lng, v.lat]).addTo(map);
+      list.push({ marker, vehicle: v });
+    }
+
+    vehicleMarkersRef.current = list;
+
+    const tick = window.setInterval(() => {
+      const elapsedSec = (Date.now() - createdAt) / 1000;
+      for (const item of list) {
+        const nextRatio = Math.min(
+          0.995,
+          Math.max(0.005, item.vehicle.progressRatio + item.vehicle.speedProgressPerSec * elapsedSec),
+        );
+        const pt = samplePolylineAtRatio(geom, nextRatio);
+        item.marker.setLngLat([pt.lng, pt.lat]);
+      }
+    }, 1000);
+
+    return () => {
+      window.clearInterval(tick);
+    };
+  }, [routeDetail, routeDynamics, styleLoaded]);
+
+  // Render 3D Elevated Walking Footpath
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoaded) return;
+    const lineSrc = map.getSource('walk-route-line') as maplibregl.GeoJSONSource | undefined;
+    const ribbonSrc = map.getSource('walk-3d-ribbon') as maplibregl.GeoJSONSource | undefined;
+    if (!lineSrc || !ribbonSrc) return;
+
+    if (!walkRoute || walkRoute.coordinates.length < 2) {
+      lineSrc.setData(EMPTY_FC);
+      ribbonSrc.setData(EMPTY_FC);
+      return;
+    }
+
+    lineSrc.setData({
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: {},
+          geometry: {
+            type: 'LineString',
+            coordinates: walkRoute.coordinates.map(([lat, lng]) => [lng, lat]),
+          },
+        },
+      ],
+    });
+
+    const ribbonPoly = polylineToRibbonPolygon(walkRoute.coordinates, 2.8);
+    ribbonSrc.setData(
+      ribbonPoly
+        ? {
+            type: 'FeatureCollection',
+            features: [{ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: ribbonPoly } }],
+          }
+        : EMPTY_FC,
+    );
+  }, [walkRoute, styleLoaded]);
+
+  // Render Real-Time User GPS + Live Compass Beam (and Heading-Up 3D camera follow!)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoaded) return;
+
+    if (!userPosition) {
+      userMarkerRef.current?.remove();
+      userMarkerRef.current = null;
+      return;
+    }
+
+    const hasHeading = userPosition.headingDeg !== null && Number.isFinite(userPosition.headingDeg);
+    const rot = hasHeading ? userPosition.headingDeg! : 0;
+
+    const el = document.createElement('div');
+    el.innerHTML = `
+      <div style="position:relative;width:82px;height:82px;display:flex;align-items:center;justify-content:center;pointer-events:none;">
+        ${
+          hasHeading
+            ? `<div style="position:absolute;inset:0;transform:rotate(${rot}deg);transition:transform 0.2s linear;display:flex;align-items:flex-start;justify-content:center;">
+                <svg width="82" height="82" viewBox="0 0 82 82">
+                  <defs>
+                    <radialGradient id="hk3dBeam" cx="50%" cy="50%" r="50%">
+                      <stop offset="0%" stop-color="#0ea5e9" stop-opacity="0.78"/>
+                      <stop offset="70%" stop-color="#38bdf8" stop-opacity="0.28"/>
+                      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+                    </radialGradient>
+                  </defs>
+                  <path d="M41 41 L19 5 A41 41 0 0 1 63 5 Z" fill="url(#hk3dBeam)" />
+                  <polygon points="41,9 36,19 46,19" fill="#0ea5e9" stroke="#ffffff" stroke-width="1.5" />
+                </svg>
+              </div>`
+            : ''
+        }
+        <span class="hk-pulse-ring" style="position:absolute;width:24px;height:24px;border-radius:9999px;background:#2563eb;opacity:0.5;"></span>
+        <span style="position:relative;z-index:2;width:18px;height:18px;border-radius:9999px;background:#2563eb;border:3px solid #ffffff;box-shadow:0 2px 12px rgba(37,99,235,0.7);"></span>
+      </div>
+    `;
+
+    userMarkerRef.current?.remove();
+    userMarkerRef.current = new maplibregl.Marker({ element: el, rotationAlignment: 'map' })
+      .setLngLat([userPosition.lng, userPosition.lat])
+      .addTo(map);
+
+    if (followMe && !isTouring) {
+      map.easeTo({
+        center: [userPosition.lng, userPosition.lat],
+        bearing: hasHeading ? userPosition.headingDeg! : map.getBearing(),
+        pitch: 60,
+        zoom: Math.max(map.getZoom(), 16.2),
+        duration: 450,
+      });
+    }
+  }, [userPosition, followMe, isTouring, styleLoaded]);
+
+  // Pan on explicit focusPoint
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoaded || !focusPoint) return;
+    setIsTouring(false);
+    map.flyTo({
+      center: [focusPoint.lng, focusPoint.lat],
+      zoom: focusPoint.zoom ?? Math.max(map.getZoom(), 15.6),
+      pitch: pitchPreset,
+      duration: 750,
+    });
+  }, [focusPoint, styleLoaded, pitchPreset]);
+
+  // IMMERSIVE 3D ROUTE FLY-THROUGH TOUR ANIMATION LOOP!
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!isTouring || !map || !routeDetail) return;
+
+    const geom: [number, number][] =
+      routeDetail.geometry.length >= 2
+        ? routeDetail.geometry
+        : routeDetail.stops.map((s) => [s.lat, s.lng]);
+    if (geom.length < 2) {
+      setIsTouring(false);
+      return;
+    }
+
+    let rafId = 0;
+    let lastTs = performance.now();
+    let ratio = tourProgress >= 0.99 ? 0 : tourProgress;
+    tourBearingRef.current = map.getBearing();
+
+    const step = (now: number) => {
+      const dt = Math.min((now - lastTs) / 1000, 0.1);
+      lastTs = now;
+      // Complete full route fly-through in ~32s (1x) or ~16s (2x)
+      ratio += dt * (tourSpeed === 2 ? 0.062 : 0.031);
+      if (ratio >= 1) {
+        setTourProgress(1);
+        setIsTouring(false);
+        return;
+      }
+
+      const sample = samplePolylineAtRatio(geom, ratio);
+      const smoothBrg = smoothAngleDeg(tourBearingRef.current, sample.bearing, 0.06);
+      tourBearingRef.current = smoothBrg;
+
+      map.jumpTo({
+        center: [sample.lng, sample.lat],
+        zoom: 16.4,
+        pitch: 66,
+        bearing: smoothBrg,
+      });
+
+      setTourProgress(ratio);
+      rafId = requestAnimationFrame(step);
+    };
+
+    rafId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafId);
+  }, [isTouring, routeDetail, tourSpeed]);
+
+  const handleCyclePitch = () => {
+    const next: 62 | 45 | 0 = pitchPreset === 62 ? 45 : pitchPreset === 45 ? 0 : 62;
+    setPitchPreset(next);
+    mapRef.current?.easeTo({ pitch: next, duration: 500 });
+  };
+
+  const handleRotateBearing = () => {
+    const map = mapRef.current;
+    if (!map) return;
+    map.easeTo({ bearing: (map.getBearing() + 45) % 360, duration: 450 });
+  };
+
+  const handleResetNorth = () => {
+    mapRef.current?.easeTo({ bearing: 0, pitch: 60, duration: 500 });
+  };
+
+  return (
+    <div className="relative h-full w-full">
+      <div
+        ref={containerRef}
+        className="h-full w-full z-0"
+        aria-label="Hong Kong 3D Outline Interactive Transit Map"
+      />
+
+      {/* MOBILE 1-HANDED ZOOM +/- BUTTONS (complements 2-finger pinch zoom) */}
+      {!isDesktop && (
+        <div className="fixed left-3 top-[54px] z-[855] flex flex-col rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg border border-slate-200/80 dark:border-slate-700 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => mapRef.current?.zoomIn({ duration: 220 })}
+            className="w-9 h-9 flex items-center justify-center text-slate-800 dark:text-white active:bg-slate-200 dark:active:bg-slate-800 border-b border-slate-200/80 dark:border-slate-700 cursor-pointer"
+            aria-label="Zoom in"
+          >
+            <Plus className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => mapRef.current?.zoomOut({ duration: 220 })}
+            className="w-9 h-9 flex items-center justify-center text-slate-800 dark:text-white active:bg-slate-200 dark:active:bg-slate-800 cursor-pointer"
+            aria-label="Zoom out"
+          >
+            <Minus className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* FLOATING 3D IMMERSIVE CONTROLS & ROUTE FLY-THROUGH BAR */}
+      <div
+        className={`fixed z-[855] flex items-center gap-1.5 flex-wrap pointer-events-none ${
+          isDesktop
+            ? 'top-[60px] right-4 justify-end max-w-[540px]'
+            : 'top-[54px] right-3 flex-col items-end'
+        }`}
+      >
+        <div className="pointer-events-auto flex items-center gap-1 px-2 py-1.5 rounded-xl bg-slate-900/92 text-white backdrop-blur-xl shadow-xl border border-sky-400/35">
+          <span className="inline-flex items-center gap-1 text-[10.5px] font-black text-sky-300 px-1">
+            <Box className="w-3.5 h-3.5" />
+            <span>3D</span>
+          </span>
+
+          <button
+            type="button"
+            onClick={() => setBuildingStyle((b) => (b === 'outline' ? 'blueprint' : 'outline'))}
+            className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10.5px] font-bold transition cursor-pointer inline-flex items-center gap-1"
+            title="切換建築線框 / 透視風格"
+          >
+            <Layers className="w-3 h-3 text-sky-300" />
+            <span>{buildingStyle === 'outline' ? '線框建築' : '透視藍圖'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleCyclePitch}
+            className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10.5px] font-bold tabular-nums transition cursor-pointer"
+            title="切換 3D 傾角"
+          >
+            {pitchPreset}°
+          </button>
+
+          <button
+            type="button"
+            onClick={handleRotateBearing}
+            className="p-1 rounded-lg bg-white/10 hover:bg-white/20 transition cursor-pointer"
+            title="順時針旋轉 45°"
+          >
+            <RotateCw className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleResetNorth}
+            className="p-1 rounded-lg bg-white/10 hover:bg-white/20 transition cursor-pointer"
+            title="重設正北方向"
+          >
+            <Compass className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* IMMERSIVE 3D ROUTE FLY-THROUGH BUTTON (appears whenever a route is active!) */}
+        {routeDetail && (
+          <div className="pointer-events-auto flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow-xl border border-sky-300/40">
+            <button
+              type="button"
+              onClick={() => {
+                if (!isTouring && tourProgress >= 0.99) setTourProgress(0);
+                setIsTouring((t) => !t);
+              }}
+              className="inline-flex items-center gap-1.5 text-[11px] font-extrabold cursor-pointer"
+            >
+              {isTouring ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+              <span>{isTouring ? '暫停 3D 巡航' : '沉浸 3D 路線巡航'}</span>
+            </button>
+
+            {isTouring && (
+              <>
+                <span className="text-[10px] font-mono tabular-nums bg-black/25 px-1.5 py-0.5 rounded">
+                  {Math.round(tourProgress * 100)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTourSpeed((s) => (s === 1 ? 2 : 1))}
+                  className="text-[10px] font-black bg-white/20 hover:bg-white/30 px-1.5 py-0.5 rounded cursor-pointer"
+                >
+                  {tourSpeed}x
+                </button>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,343 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { HeadingSourceType, LiveUserPosition, LocationSourceType } from '../../shared/types';
+import { api } from '../services/api';
+import { bearingDeg, haversineMeters, smoothAngleDeg } from '../utils/geo';
+
+interface DeviceOrientationEventWithWebkit extends DeviceOrientationEvent {
+  webkitCompassHeading?: number;
+  webkitCompassAccuracy?: number;
+}
+
+interface DeviceOrientationStatic {
+  requestPermission?: () => Promise<'granted' | 'denied'>;
+}
+
+function classifyGeoSource(accuracyMeters: number, highAccuracyRequested: boolean): LocationSourceType {
+  if (accuracyMeters <= 30) return 'gps';
+  if (accuracyMeters <= 250 || highAccuracyRequested) return 'wifi-cellular';
+  return 'wifi-cellular';
+}
+
+function getScreenOrientationAngle(): number {
+  if (typeof window === 'undefined') return 0;
+  const angle = window.screen?.orientation?.angle;
+  if (typeof angle === 'number') return angle;
+  const legacy = (window as Window & { orientation?: number }).orientation;
+  return typeof legacy === 'number' ? legacy : 0;
+}
+
+export function useLiveLocation() {
+  const [position, setPosition] = useState<LiveUserPosition | null>(null);
+  const [isTracking, setIsTracking] = useState(false);
+  const [isLocating, setIsLocating] = useState(false);
+  const [followMe, setFollowMe] = useState(true);
+  const [compassState, setCompassState] = useState<'idle' | 'active' | 'denied' | 'unsupported'>('idle');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const watchIdRef = useRef<number | null>(null);
+  const lastRawPosRef = useRef<{ lat: number; lng: number } | null>(null);
+  const headingRef = useRef<number | null>(null);
+  const headingSourceRef = useRef<HeadingSourceType>('none');
+  const compassActiveRef = useRef(false);
+  const fallbackAttemptedRef = useRef(false);
+  const orientationCleanupRef = useRef<(() => void) | null>(null);
+
+  const applyHeadingUpdate = useCallback((rawDeg: number, source: HeadingSourceType) => {
+    const smoothed = smoothAngleDeg(headingRef.current, rawDeg, source === 'compass' ? 0.3 : 0.45);
+    headingRef.current = smoothed;
+    headingSourceRef.current = source;
+    setPosition((prev) =>
+      prev
+        ? {
+            ...prev,
+            headingDeg: Math.round(smoothed),
+            headingSource: source,
+          }
+        : prev,
+    );
+  }, []);
+
+  const attachCompassListeners = useCallback(() => {
+    if (orientationCleanupRef.current) {
+      orientationCleanupRef.current();
+      orientationCleanupRef.current = null;
+    }
+
+    if (typeof window === 'undefined' || !('DeviceOrientationEvent' in window)) {
+      setCompassState('unsupported');
+      return;
+    }
+
+    let receivedEvent = false;
+    const handleOrientation = (ev: Event) => {
+      const e = ev as DeviceOrientationEventWithWebkit;
+      let heading: number | null = null;
+
+      // 1. iOS Safari true magnetic compass heading
+      if (typeof e.webkitCompassHeading === 'number' && Number.isFinite(e.webkitCompassHeading)) {
+        heading = e.webkitCompassHeading;
+      } else if (typeof e.alpha === 'number' && Number.isFinite(e.alpha)) {
+        // 2. Android Chrome / standard absolute orientation
+        const screenAngle = getScreenOrientationAngle();
+        heading = (360 - e.alpha + screenAngle) % 360;
+      }
+
+      if (heading !== null && Number.isFinite(heading)) {
+        receivedEvent = true;
+        compassActiveRef.current = true;
+        setCompassState('active');
+        applyHeadingUpdate(heading, 'compass');
+      }
+    };
+
+    const hasAbsolute = 'ondeviceorientationabsolute' in window;
+    if (hasAbsolute) {
+      window.addEventListener('deviceorientationabsolute', handleOrientation, true);
+    }
+    window.addEventListener('deviceorientation', handleOrientation, true);
+
+    const checkTimer = window.setTimeout(() => {
+      if (!receivedEvent) {
+        setCompassState('unsupported');
+      }
+    }, 3500);
+
+    orientationCleanupRef.current = () => {
+      window.clearTimeout(checkTimer);
+      if (hasAbsolute) {
+        window.removeEventListener('deviceorientationabsolute', handleOrientation, true);
+      }
+      window.removeEventListener('deviceorientation', handleOrientation, true);
+      compassActiveRef.current = false;
+    };
+  }, [applyHeadingUpdate]);
+
+  const requestCompassPermission = useCallback(async () => {
+    if (typeof window === 'undefined' || !('DeviceOrientationEvent' in window)) {
+      setCompassState('unsupported');
+      return false;
+    }
+    const DO = DeviceOrientationEvent as unknown as DeviceOrientationStatic;
+    if (typeof DO.requestPermission === 'function') {
+      try {
+        const res = await DO.requestPermission();
+        if (res !== 'granted') {
+          setCompassState('denied');
+          return false;
+        }
+      } catch {
+        setCompassState('denied');
+        return false;
+      }
+    }
+    attachCompassListeners();
+    return true;
+  }, [attachCompassListeners]);
+
+  const stopTracking = useCallback(() => {
+    if (watchIdRef.current !== null && 'geolocation' in navigator) {
+      navigator.geolocation.clearWatch(watchIdRef.current);
+      watchIdRef.current = null;
+    }
+    if (orientationCleanupRef.current) {
+      orientationCleanupRef.current();
+      orientationCleanupRef.current = null;
+    }
+    setIsTracking(false);
+    setIsLocating(false);
+    setCompassState('idle');
+    setErrorMsg(null);
+  }, []);
+
+  const startWatch = useCallback(
+    (highAccuracy: boolean, onFirstFix?: (pos: LiveUserPosition) => void) => {
+      if (!('geolocation' in navigator)) {
+        setIsLocating(false);
+        setErrorMsg('此瀏覽器不支援 Geolocation API，已改用網絡估算或手動點選地圖位置。');
+        return;
+      }
+
+      if (watchIdRef.current !== null) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+
+      let firedFirst = false;
+
+      watchIdRef.current = navigator.geolocation.watchPosition(
+        (geo) => {
+          const lat = geo.coords.latitude;
+          const lng = geo.coords.longitude;
+          const acc = Math.round(geo.coords.accuracy || 50);
+          const speed = typeof geo.coords.speed === 'number' && geo.coords.speed >= 0 ? geo.coords.speed : null;
+
+          // Compute motion heading from GPS coords.heading OR position delta if hardware compass isn't active
+          if (!compassActiveRef.current) {
+            if (
+              typeof geo.coords.heading === 'number' &&
+              Number.isFinite(geo.coords.heading) &&
+              (speed === null || speed > 0.35)
+            ) {
+              headingRef.current = smoothAngleDeg(headingRef.current, geo.coords.heading, 0.45);
+              headingSourceRef.current = 'gps-motion';
+            } else if (lastRawPosRef.current) {
+              const moved = haversineMeters(
+                lastRawPosRef.current.lat,
+                lastRawPosRef.current.lng,
+                lat,
+                lng,
+              );
+              if (moved >= 5) {
+                const brg = bearingDeg(lastRawPosRef.current.lat, lastRawPosRef.current.lng, lat, lng);
+                headingRef.current = smoothAngleDeg(headingRef.current, brg, 0.5);
+                headingSourceRef.current = 'gps-motion';
+              }
+            }
+          }
+
+          lastRawPosRef.current = { lat, lng };
+
+          const nextPos: LiveUserPosition = {
+            lat,
+            lng,
+            accuracyMeters: acc,
+            speedMps: speed,
+            headingDeg: headingRef.current !== null ? Math.round(headingRef.current) : null,
+            headingSource: headingSourceRef.current,
+            locationSource: classifyGeoSource(acc, highAccuracy),
+            timestamp: geo.timestamp || Date.now(),
+          };
+
+          setPosition(nextPos);
+          setIsLocating(false);
+          setIsTracking(true);
+          setErrorMsg(null);
+
+          if (!firedFirst) {
+            firedFirst = true;
+            onFirstFix?.(nextPos);
+          }
+        },
+        (err) => {
+          // If high-accuracy GPS timed out / unavailable (common indoors or on desktop), auto-fallback to Wi-Fi/Cellular network mode!
+          if (highAccuracy && !fallbackAttemptedRef.current && err.code !== err.PERMISSION_DENIED) {
+            fallbackAttemptedRef.current = true;
+            startWatch(false, onFirstFix);
+            return;
+          }
+
+          setIsLocating(false);
+          if (err.code === err.PERMISSION_DENIED) {
+            setErrorMsg('定位權限未授權，請在手機或瀏覽器設定中允許定位（亦可點擊「網絡/手動定位」）。');
+            setIsTracking(false);
+          } else {
+            setErrorMsg('無法取得 GPS/Wi-Fi 精準定位，您可以切換至「網絡定位」或在地圖點擊設為目前位置。');
+          }
+        },
+        {
+          enableHighAccuracy: highAccuracy,
+          maximumAge: highAccuracy ? 2500 : 10000,
+          timeout: highAccuracy ? 10000 : 12000,
+        },
+      );
+    },
+    [],
+  );
+
+  const startTracking = useCallback(
+    async (onFirstFix?: (pos: LiveUserPosition) => void) => {
+      setIsLocating(true);
+      setErrorMsg(null);
+      setFollowMe(true);
+      fallbackAttemptedRef.current = false;
+
+      // Must call iOS DeviceOrientation permission inside direct click handler
+      void requestCompassPermission();
+      startWatch(true, onFirstFix);
+    },
+    [requestCompassPermission, startWatch],
+  );
+
+  const useIpFallback = useCallback(async (onFix?: (pos: LiveUserPosition) => void) => {
+    setIsLocating(true);
+    setErrorMsg(null);
+    try {
+      const res = await api.getIpLocationFallback();
+      const nextPos: LiveUserPosition = {
+        lat: res.lat,
+        lng: res.lng,
+        accuracyMeters: res.accuracyMeters,
+        speedMps: null,
+        headingDeg: headingRef.current !== null ? Math.round(headingRef.current) : null,
+        headingSource: headingSourceRef.current,
+        locationSource: 'network-ip',
+        timestamp: Date.now(),
+      };
+      setPosition(nextPos);
+      setIsTracking(true);
+      onFix?.(nextPos);
+    } catch {
+      setErrorMsg('網絡定位暫時無法使用，請在地圖點擊設定目前位置。');
+    } finally {
+      setIsLocating(false);
+    }
+  }, []);
+
+  const setManualPosition = useCallback(
+    (lat: number, lng: number, optionalHeading?: number | null) => {
+      if (typeof optionalHeading === 'number' && Number.isFinite(optionalHeading)) {
+        headingRef.current = ((optionalHeading % 360) + 360) % 360;
+        headingSourceRef.current = 'compass';
+      } else if (lastRawPosRef.current) {
+        const d = haversineMeters(lastRawPosRef.current.lat, lastRawPosRef.current.lng, lat, lng);
+        if (d >= 4) {
+          headingRef.current = bearingDeg(lastRawPosRef.current.lat, lastRawPosRef.current.lng, lat, lng);
+          headingSourceRef.current = 'gps-motion';
+        }
+      }
+      lastRawPosRef.current = { lat, lng };
+      const nextPos: LiveUserPosition = {
+        lat,
+        lng,
+        accuracyMeters: 15,
+        speedMps: null,
+        headingDeg: headingRef.current !== null ? Math.round(headingRef.current) : null,
+        headingSource: headingSourceRef.current,
+        locationSource: 'manual-pin',
+        timestamp: Date.now(),
+      };
+      setPosition(nextPos);
+      setIsTracking(true);
+      setErrorMsg(null);
+      return nextPos;
+    },
+    [],
+  );
+
+  // Cleanup on unmount
+  useEffect(() => {
+    return () => {
+      if (watchIdRef.current !== null && 'geolocation' in navigator) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+      }
+      if (orientationCleanupRef.current) {
+        orientationCleanupRef.current();
+      }
+    };
+  }, []);
+
+  return {
+    position,
+    isTracking,
+    isLocating,
+    followMe,
+    setFollowMe,
+    compassState,
+    errorMsg,
+    startTracking,
+    stopTracking,
+    requestCompassPermission,
+    useIpFallback,
+    setManualPosition,
+  };
+}

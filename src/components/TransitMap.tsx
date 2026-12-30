@@ -1,0 +1,955 @@
+import { useEffect, useRef } from 'react';
+import L from 'leaflet';
+import { Minus, Plus } from 'lucide-react';
+import type {
+  EtaItem,
+  Language,
+  LiveRouteVehicle,
+  LiveUserPosition,
+  RouteDetailResponse,
+  RouteLiveDynamicsResponse,
+  SpeedCamera,
+  TrafficDetectorPoint,
+  TrafficLevel,
+  UnifiedStop,
+  WalkRouteResponse,
+} from '../../shared/types';
+import type { MtrNetworkOverlay } from '../services/api';
+import { pickLang } from '../i18n';
+import { formatDistance } from '../utils/geo';
+
+interface TransitMapProps {
+  darkMode: boolean;
+  lang: Language;
+  routeDetail: RouteDetailResponse | null;
+  routeDynamics: RouteLiveDynamicsResponse | null;
+  showDynamicRouteTraffic: boolean;
+  selectedStop: UnifiedStop | null;
+  destinationStop: UnifiedStop | null;
+  activeEtas: EtaItem[];
+  mtrNetwork: MtrNetworkOverlay | null;
+  showMtrNetwork: boolean;
+  trafficDetectors: TrafficDetectorPoint[];
+  showTrafficLayer: boolean;
+  speedCameras: SpeedCamera[];
+  showCameraLayer: boolean;
+  userPosition: LiveUserPosition | null;
+  followMe: boolean;
+  onUserMapDrag: () => void;
+  walkRoute: WalkRouteResponse | null;
+  pickLocationMode: boolean;
+  onPickManualLocation: (lat: number, lng: number) => void;
+  focusPoint: { lat: number; lng: number; zoom?: number; ts: number } | null;
+  isDesktop: boolean;
+  onSelectStop: (stop: UnifiedStop) => void;
+  onSelectMtrStation: (stationCode: string, lineCode: string) => void;
+}
+
+const TRAFFIC_HEX: Record<TrafficLevel, string> = {
+  smooth: '#10b981',
+  moderate: '#f59e0b',
+  congested: '#ef4444',
+};
+
+const TRAFFIC_LABEL_TC: Record<TrafficLevel, string> = {
+  smooth: '暢順',
+  moderate: '緩慢',
+  congested: '擠塞',
+};
+
+const TRAFFIC_LABEL_EN: Record<TrafficLevel, string> = {
+  smooth: 'Smooth',
+  moderate: 'Slow',
+  congested: 'Congested',
+};
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function interpolateOnPolyline(coords: [number, number][], ratio: number): [number, number] {
+  if (coords.length === 0) return [22.308, 114.172];
+  if (coords.length === 1 || ratio <= 0) return coords[0];
+  if (ratio >= 1) return coords[coords.length - 1];
+
+  let total = 0;
+  const segLens: number[] = [];
+  for (let i = 1; i < coords.length; i++) {
+    const d = Math.hypot(
+      (coords[i][0] - coords[i - 1][0]) * 111320,
+      (coords[i][1] - coords[i - 1][1]) * 102800,
+    );
+    segLens.push(d);
+    total += d;
+  }
+  if (total <= 0) return coords[0];
+  const target = total * ratio;
+  let acc = 0;
+  for (let i = 0; i < segLens.length; i++) {
+    const seg = segLens[i];
+    if (acc + seg >= target && seg > 0) {
+      const t = (target - acc) / seg;
+      return [
+        coords[i][0] + (coords[i + 1][0] - coords[i][0]) * t,
+        coords[i][1] + (coords[i + 1][1] - coords[i][1]) * t,
+      ];
+    }
+    acc += seg;
+  }
+  return coords[coords.length - 1];
+}
+
+function vehicleSvg(mode: LiveRouteVehicle['mode']): string {
+  if (mode === 'MTR' || mode === 'LRT') {
+    return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="16" rx="3"/><path d="M4 11h16"/><path d="M12 3v8"/><path d="m8 19-2 3"/><path d="m16 19 2 3"/><circle cx="9" cy="15" r="1"/><circle cx="15" cy="15" r="1"/></svg>`;
+  }
+  if (mode === 'FERRY') {
+    return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 21c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1 .6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M19.38 20A11.6 11.6 0 0 0 21 14l-9-4-9 4c0 2.9.94 5.34 2.81 7.76"/><path d="M19 13V7a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v6"/></svg>`;
+  }
+  return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6v6"/><path d="M15 6v6"/><path d="M2 12h19.6"/><path d="M18 18h3s.5-1.7.8-2.8c.1-.4.2-.8.2-1.2 0-.4-.1-.8-.2-1.2l-1.4-5C20.1 6.8 19.1 6 18 6H4a2 2 0 0 0-2 2v10h3"/><circle cx="7" cy="18" r="2"/><path d="M9 18h5"/><circle cx="16" cy="18" r="2"/></svg>`;
+}
+
+export function TransitMap({
+  darkMode,
+  lang,
+  routeDetail,
+  routeDynamics,
+  showDynamicRouteTraffic,
+  selectedStop,
+  destinationStop,
+  mtrNetwork,
+  showMtrNetwork,
+  trafficDetectors,
+  showTrafficLayer,
+  speedCameras,
+  showCameraLayer,
+  userPosition,
+  followMe,
+  onUserMapDrag,
+  walkRoute,
+  pickLocationMode,
+  onPickManualLocation,
+  focusPoint,
+  isDesktop,
+  onSelectStop,
+  onSelectMtrStation,
+}: TransitMapProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const baseTileGroupRef = useRef<L.LayerGroup | null>(null);
+
+  const mtrLayerRef = useRef<L.LayerGroup | null>(null);
+  const routeLayerRef = useRef<L.LayerGroup | null>(null);
+  const vehicleLayerRef = useRef<L.LayerGroup | null>(null);
+  const standaloneStopLayerRef = useRef<L.LayerGroup | null>(null);
+  const trafficLayerRef = useRef<L.LayerGroup | null>(null);
+  const cameraLayerRef = useRef<L.LayerGroup | null>(null);
+  const walkLayerRef = useRef<L.LayerGroup | null>(null);
+  const userLayerRef = useRef<L.LayerGroup | null>(null);
+  const userMarkerRef = useRef<L.Marker | null>(null);
+  const userAccuracyCircleRef = useRef<L.Circle | null>(null);
+
+  // Initialize Leaflet map once
+  useEffect(() => {
+    if (!containerRef.current || mapRef.current) return;
+
+    const map = L.map(containerRef.current, {
+      center: [22.308, 114.172],
+      zoom: 12,
+      minZoom: 10,
+      maxZoom: 18,
+      zoomControl: false,
+      dragging: true,
+      touchZoom: true,
+      doubleClickZoom: true,
+      scrollWheelZoom: true,
+      bounceAtZoomLimits: false,
+      preferCanvas: true,
+    });
+
+    if (window.innerWidth >= 1024) {
+      L.control.zoom({ position: 'bottomright' }).addTo(map);
+    }
+
+    baseTileGroupRef.current = L.layerGroup().addTo(map);
+    mtrLayerRef.current = L.layerGroup().addTo(map);
+    trafficLayerRef.current = L.layerGroup().addTo(map);
+    cameraLayerRef.current = L.layerGroup().addTo(map);
+    routeLayerRef.current = L.layerGroup().addTo(map);
+    standaloneStopLayerRef.current = L.layerGroup().addTo(map);
+    vehicleLayerRef.current = L.layerGroup().addTo(map);
+    walkLayerRef.current = L.layerGroup().addTo(map);
+    userLayerRef.current = L.layerGroup().addTo(map);
+
+    mapRef.current = map;
+
+    const handleResize = () => map.invalidateSize();
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      map.remove();
+      mapRef.current = null;
+    };
+  }, []);
+
+  // Load OpenStreetMap base + Official Hong Kong Government LandsD Basemap & Labels (zero API key)
+  useEffect(() => {
+    const group = baseTileGroupRef.current;
+    if (!group) return;
+    group.clearLayers();
+
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      opacity: 0.9,
+      attribution: '&copy; OpenStreetMap · Basemap &copy; HKSAR LandsD · Data: DATA.GOV.HK',
+    }).addTo(group);
+
+    L.tileLayer('https://mapapi.geodata.gov.hk/gs/api/v1.0.0/xyz/basemap/WGS84/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      minZoom: 10,
+      bounds: [
+        [22.13, 113.82],
+        [22.58, 114.45],
+      ],
+    }).addTo(group);
+
+    const labelLang = lang === 'en' ? 'en' : 'tc';
+    L.tileLayer(
+      `https://mapapi.geodata.gov.hk/gs/api/v1.0.0/xyz/label/hk/${labelLang}/WGS84/{z}/{x}/{y}.png`,
+      {
+        maxZoom: 19,
+        minZoom: 10,
+        bounds: [
+          [22.13, 113.82],
+          [22.58, 114.45],
+        ],
+      },
+    ).addTo(group);
+  }, [lang]);
+
+  // Render full MTR background rail network overlay
+  useEffect(() => {
+    const group = mtrLayerRef.current;
+    if (!group) return;
+    group.clearLayers();
+
+    if (!showMtrNetwork || !mtrNetwork) return;
+
+    const dimmed = Boolean(routeDetail);
+    const lineOpacity = dimmed ? 0.25 : 0.72;
+    const lineWeight = dimmed ? 3 : 4;
+
+    for (const line of mtrNetwork.lines) {
+      if (line.coordinates.length >= 2) {
+        L.polyline(line.coordinates, {
+          color: line.color,
+          weight: lineWeight,
+          opacity: lineOpacity,
+          lineCap: 'round',
+          lineJoin: 'round',
+        }).addTo(group);
+      }
+      for (const br of line.branches) {
+        if (br.length >= 2) {
+          L.polyline(br, {
+            color: line.color,
+            weight: lineWeight,
+            opacity: lineOpacity,
+            lineCap: 'round',
+          }).addTo(group);
+        }
+      }
+    }
+
+    for (const st of mtrNetwork.stations) {
+      const isInterchange = st.lines.length > 1;
+      const marker = L.circleMarker([st.lat, st.lng], {
+        radius: isInterchange ? (dimmed ? 4 : 5.5) : dimmed ? 3 : 4,
+        color: darkMode ? '#0f172a' : '#ffffff',
+        weight: isInterchange ? 2 : 1.5,
+        fillColor:
+          mtrNetwork.lines.find((l) => l.code === st.lines[0])?.color ?? '#AC2E44',
+        fillOpacity: dimmed ? 0.35 : 0.92,
+      });
+
+      const title = pickLang(lang, st.nameTc, st.nameSc, st.nameEn);
+      marker.bindTooltip(`${title} (${st.lines.join('/')})`, {
+        direction: 'top',
+        offset: [0, -6],
+      });
+      marker.on('click', () => {
+        onSelectMtrStation(st.code, st.lines[0]);
+      });
+      marker.addTo(group);
+    }
+  }, [mtrNetwork, showMtrNetwork, routeDetail, darkMode, lang, onSelectMtrStation]);
+
+  // Render active Route polyline (with Dynamic Traffic Color Segments!) & numbered stops
+  useEffect(() => {
+    const group = routeLayerRef.current;
+    const map = mapRef.current;
+    if (!group || !map) return;
+    group.clearLayers();
+
+    if (!routeDetail) return;
+
+    const { route, stops, geometry } = routeDetail;
+    const routeColor = route.color || '#E31E24';
+    const hasSegments =
+      showDynamicRouteTraffic &&
+      routeDynamics &&
+      routeDynamics.routeId === route.id &&
+      routeDynamics.segments.length > 0;
+
+    // Determine optional user journey segment span (from selectedStop to destinationStop)
+    const fromIdx = selectedStop
+      ? stops.findIndex((s) => s.stopId === selectedStop.stopId && s.mode === selectedStop.mode)
+      : -1;
+    const toIdx = destinationStop
+      ? stops.findIndex((s) => s.stopId === destinationStop.stopId && s.mode === destinationStop.mode)
+      : -1;
+    const hasJourneySpan = fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx;
+    const spanMin = Math.min(fromIdx, toIdx);
+    const spanMax = Math.max(fromIdx, toIdx);
+
+    if (hasSegments) {
+      // Draw subtle operator brand outer casing along entire route
+      if (geometry.length >= 2) {
+        L.polyline(geometry, {
+          color: routeColor,
+          weight: 11,
+          opacity: 0.42,
+          lineCap: 'round',
+          lineJoin: 'round',
+        }).addTo(group);
+      }
+
+      // Draw each stop-to-stop segment in its LIVE TRAFFIC COLOR!
+      routeDynamics.segments.forEach((seg, segIndex) => {
+        if (seg.coordinates.length < 2) return;
+        const inJourney = hasJourneySpan && segIndex >= spanMin && segIndex < spanMax;
+        const segColor = TRAFFIC_HEX[seg.status];
+
+        // Extra bright halo when part of the user's selected From -> To journey
+        if (inJourney) {
+          L.polyline(seg.coordinates, {
+            color: '#38bdf8',
+            weight: 15,
+            opacity: 0.55,
+            lineCap: 'round',
+            lineJoin: 'round',
+          }).addTo(group);
+        }
+
+        // Crisp dark/white separator stroke
+        L.polyline(seg.coordinates, {
+          color: darkMode ? '#0f172a' : '#ffffff',
+          weight: inJourney ? 9.5 : 8,
+          opacity: 0.92,
+          lineCap: 'round',
+          lineJoin: 'round',
+        }).addTo(group);
+
+        // Live Traffic Speed Ribbon
+        const segLine = L.polyline(seg.coordinates, {
+          color: segColor,
+          weight: inJourney ? 6.5 : 5.5,
+          opacity: 0.98,
+          lineCap: 'round',
+          lineJoin: 'round',
+        }).addTo(group);
+
+        // Animated flow dashes (slower/denser feel visually)
+        L.polyline(seg.coordinates, {
+          color: '#ffffff',
+          weight: 1.8,
+          opacity: 0.72,
+          dashArray: seg.status === 'congested' ? '3 14' : '6 20',
+          className: 'hk-route-flow',
+          interactive: false,
+        }).addTo(group);
+
+        const stLabel = lang === 'en' ? TRAFFIC_LABEL_EN[seg.status] : TRAFFIC_LABEL_TC[seg.status];
+        const srcText =
+          seg.speedSource === 'detector'
+            ? `實測探測器${seg.detectorName ? ` (${seg.detectorName})` : ''}`
+            : seg.speedSource === 'rail-live'
+              ? '鐵路實時車務'
+              : '區域路況推算';
+        const delayLine =
+          seg.delayMinutes >= 0.4
+            ? `<div style="color:#ef4444;font-weight:700;margin-top:2px;">⚠ 交通延誤約 +${seg.delayMinutes} 分鐘</div>`
+            : '';
+
+        segLine.bindTooltip(
+          `<div style="font-size:12px;line-height:1.4;">
+            <div style="font-weight:800;color:${segColor};">● #${seg.fromSeq} → #${seg.toSeq} · ${stLabel} (${seg.speedKmh} km/h)</div>
+            <div>預計段內行車：<b>${seg.estimatedMinutes} 分鐘</b> (${(seg.distanceMeters / 1000).toFixed(2)} km)</div>
+            <div style="font-size:10.5px;color:#64748b;">來源：${escapeHtml(srcText)}</div>
+            ${delayLine}
+          </div>`,
+          { sticky: true, direction: 'top', offset: [0, -8] },
+        );
+      });
+    } else if (geometry.length >= 2) {
+      // Standard operator brand color mode
+      L.polyline(geometry, {
+        color: darkMode ? '#0f172a' : '#ffffff',
+        weight: 10,
+        opacity: 0.92,
+        lineCap: 'round',
+        lineJoin: 'round',
+      }).addTo(group);
+
+      L.polyline(geometry, {
+        color: routeColor,
+        weight: 6,
+        opacity: 0.96,
+        lineCap: 'round',
+        lineJoin: 'round',
+      }).addTo(group);
+
+      L.polyline(geometry, {
+        color: '#ffffff',
+        weight: 2,
+        opacity: 0.72,
+        dashArray: '6 22',
+        className: 'hk-route-flow',
+      }).addTo(group);
+    }
+
+    // Draw MTR branch spur if applicable
+    if (route.mode === 'MTR' && mtrNetwork) {
+      const mLine = mtrNetwork.lines.find((l) => l.code === route.route);
+      for (const br of mLine?.branches ?? []) {
+        if (br.length >= 2) {
+          L.polyline(br, { color: darkMode ? '#0f172a' : '#ffffff', weight: 10, opacity: 0.9 }).addTo(group);
+          L.polyline(br, { color: routeColor, weight: 6, opacity: 0.95 }).addTo(group);
+        }
+      }
+    }
+
+    // Render every stop along route
+    stops.forEach((stop, index) => {
+      const isSelected = selectedStop?.stopId === stop.stopId && selectedStop?.mode === stop.mode;
+      const isDest = destinationStop?.stopId === stop.stopId && destinationStop?.mode === stop.mode;
+      const isStart = index === 0;
+      const isEnd = index === stops.length - 1;
+      const label = pickLang(lang, stop.nameTc, stop.nameSc, stop.nameEn);
+
+      const size = isSelected || isDest ? 30 : isStart || isEnd ? 25 : 19;
+      const bg = isSelected
+        ? '#0284c7'
+        : isDest
+          ? '#7c3aed'
+          : isStart
+            ? '#059669'
+            : isEnd
+              ? '#0f172a'
+              : darkMode
+                ? '#1e293b'
+                : '#ffffff';
+      const textColor = isSelected || isDest || isStart || isEnd ? '#ffffff' : darkMode ? '#f8fafc' : '#0f172a';
+      const borderColor = isSelected ? '#ffffff' : isDest ? '#ffffff' : routeColor;
+
+      const icon = L.divIcon({
+        className: '',
+        iconSize: [size, size],
+        iconAnchor: [size / 2, size / 2],
+        html: `
+          <div style="position:relative;width:${size}px;height:${size}px;display:flex;align-items:center;justify-content:center;">
+            ${
+              isSelected || isDest
+                ? `<span class="hk-pulse-ring" style="position:absolute;inset:-4px;border-radius:9999px;background:${isDest ? '#7c3aed' : '#0284c7'};opacity:0.45;"></span>`
+                : ''
+            }
+            <span style="
+              position:relative;
+              width:${size}px;height:${size}px;
+              border-radius:9999px;
+              background:${bg};
+              color:${textColor};
+              border:${isSelected || isDest ? '3px' : '2.5px'} solid ${borderColor};
+              box-shadow:0 3px 10px rgba(15,23,42,0.28);
+              display:flex;align-items:center;justify-content:center;
+              font-size:${isSelected || isDest ? '11px' : '9.5px'};
+              font-weight:800;
+              line-height:1;
+              cursor:pointer;
+            ">${stop.seq ?? index + 1}</span>
+          </div>
+        `,
+      });
+
+      const marker = L.marker([stop.lat, stop.lng], {
+        icon,
+        zIndexOffset: isSelected || isDest ? 900 : isStart || isEnd ? 500 : 200,
+      });
+
+      const badgeText = isSelected ? ' [上車站]' : isDest ? ' [目的地]' : '';
+      marker.bindTooltip(
+        `<div style="font-weight:700;font-size:12px;">#${stop.seq ?? index + 1} ${escapeHtml(label)}${badgeText}</div>`,
+        { direction: 'top', offset: [0, -12] },
+      );
+
+      marker.on('click', () => {
+        onSelectStop(stop);
+      });
+
+      marker.addTo(group);
+    });
+  }, [
+    routeDetail,
+    routeDynamics,
+    showDynamicRouteTraffic,
+    selectedStop,
+    destinationStop,
+    darkMode,
+    lang,
+    mtrNetwork,
+    onSelectStop,
+  ]);
+
+  // Fit bounds only when routeDetail.route.id changes
+  const lastFittedRouteIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !routeDetail) {
+      lastFittedRouteIdRef.current = null;
+      return;
+    }
+    if (lastFittedRouteIdRef.current === routeDetail.route.id) return;
+    lastFittedRouteIdRef.current = routeDetail.route.id;
+
+    const pts: [number, number][] =
+      routeDetail.geometry.length >= 2
+        ? routeDetail.geometry
+        : routeDetail.stops.map((s) => [s.lat, s.lng]);
+    if (pts.length >= 2) {
+      const bounds = L.latLngBounds(pts);
+      const mobileBottomPad = Math.min(Math.round(window.innerHeight * 0.56) + 56, window.innerHeight - 160);
+      map.fitBounds(bounds, {
+        paddingTopLeft: isDesktop ? [450, 70] : [24, 68],
+        paddingBottomRight: isDesktop ? [60, 50] : [24, Math.max(mobileBottomPad, 280)],
+        maxZoom: 15,
+        animate: true,
+      });
+    } else if (pts.length === 1) {
+      map.setView(pts[0], 15, { animate: true });
+    }
+  }, [routeDetail, isDesktop]);
+
+  // Render ALL LIVE MOVING VEHICLES (MTR trains, Buses, Minibuses, LRT, Ferries) with smooth 1-second interpolation!
+  useEffect(() => {
+    const group = vehicleLayerRef.current;
+    if (!group) return;
+    group.clearLayers();
+
+    if (!routeDetail || !routeDynamics || routeDynamics.routeId !== routeDetail.route.id) return;
+    if (routeDynamics.vehicles.length === 0) return;
+
+    const geom: [number, number][] =
+      routeDetail.geometry.length >= 2
+        ? routeDetail.geometry
+        : routeDetail.stops.map((s) => [s.lat, s.lng]);
+
+    const color = routeDetail.route.color || '#E31E24';
+    const createdAt = Date.now();
+
+    const tracked: { marker: L.Marker; vehicle: LiveRouteVehicle }[] = [];
+
+    for (const v of routeDynamics.vehicles) {
+      const dotColor = TRAFFIC_HEX[v.trafficStatus];
+      const arrow = v.direction === 'REVERSE' ? '◀' : '▶';
+      const isRev = v.direction === 'REVERSE';
+      const pillBg = isRev ? '#1e293b' : '#0f172a';
+      const borderCol = isRev ? '#38bdf8' : color;
+      const etaLabel = v.etaToNextStopMin < 0.7 ? '進站' : `${Math.round(v.etaToNextStopMin)}m`;
+
+      const icon = L.divIcon({
+        className: '',
+        iconSize: [74, 28],
+        iconAnchor: [37, 14],
+        html: `
+          <div style="
+            display:inline-flex;align-items:center;gap:4px;
+            background:${pillBg};color:#ffffff;
+            border:2px solid ${borderCol};
+            border-radius:9999px;padding:3px 7px;
+            font-size:10.5px;font-weight:800;white-space:nowrap;
+            box-shadow:0 6px 16px rgba(15,23,42,0.45);
+          ">
+            <span style="width:7px;height:7px;border-radius:9999px;background:${dotColor};box-shadow:0 0 6px ${dotColor};display:inline-block;flex-shrink:0;"></span>
+            <span style="display:inline-flex;align-items:center;color:#f8fafc;">${vehicleSvg(v.mode)}</span>
+            <span style="font-size:9px;opacity:0.85;">${arrow}</span>
+            <span style="color:#fde047;">${escapeHtml(etaLabel)}</span>
+          </div>
+        `,
+      });
+
+      const marker = L.marker([v.lat, v.lng], { icon, zIndexOffset: 1150 });
+      const dirTxt = lang === 'en' ? v.directionLabelEn : v.directionLabelTc;
+      const nextStopTxt = lang === 'en' ? v.nextStopNameEn : v.nextStopNameTc;
+      const statusTxt = lang === 'en' ? TRAFFIC_LABEL_EN[v.trafficStatus] : TRAFFIC_LABEL_TC[v.trafficStatus];
+
+      marker.bindTooltip(
+        `<div style="font-size:12px;line-height:1.4;">
+          <div style="font-weight:800;">${escapeHtml(routeDetail.route.operator)} ${escapeHtml(v.route)} · ${escapeHtml(dirTxt)}</div>
+          <div>下站：<b>${escapeHtml(nextStopTxt)}</b>（約 ${v.etaToNextStopMin} 分鐘）</div>
+          <div style="font-size:11px;color:${dotColor};font-weight:700;">● 當前路段交通：${statusTxt}${v.platform ? ` · ${v.platform}號台` : ''}</div>
+        </div>`,
+        { direction: 'top', offset: [0, -14] },
+      );
+
+      marker.addTo(group);
+      tracked.push({ marker, vehicle: v });
+    }
+
+    // Smooth live movement tick every 1 second along the exact route geometry!
+    const tick = window.setInterval(() => {
+      const elapsedSec = (Date.now() - createdAt) / 1000;
+      for (const item of tracked) {
+        const nextRatio = Math.min(
+          0.995,
+          Math.max(0.005, item.vehicle.progressRatio + item.vehicle.speedProgressPerSec * elapsedSec),
+        );
+        const [lat, lng] = interpolateOnPolyline(geom, nextRatio);
+        item.marker.setLatLng([lat, lng]);
+      }
+    }, 1000);
+
+    return () => {
+      window.clearInterval(tick);
+    };
+  }, [routeDetail, routeDynamics, lang]);
+
+  // Render standalone stop marker when user selects a stop without an active route
+  useEffect(() => {
+    const group = standaloneStopLayerRef.current;
+    const map = mapRef.current;
+    if (!group || !map) return;
+    group.clearLayers();
+
+    if (!selectedStop || routeDetail) return;
+
+    const icon = L.divIcon({
+      className: '',
+      iconSize: [34, 34],
+      iconAnchor: [17, 17],
+      html: `
+        <div style="position:relative;width:34px;height:34px;display:flex;align-items:center;justify-content:center;">
+          <span class="hk-pulse-ring" style="position:absolute;inset:-4px;border-radius:9999px;background:#0284c7;opacity:0.45;"></span>
+          <span style="width:22px;height:22px;border-radius:9999px;background:#0284c7;border:3px solid #ffffff;box-shadow:0 4px 12px rgba(2,132,199,0.5);"></span>
+        </div>
+      `,
+    });
+
+    const title = pickLang(lang, selectedStop.nameTc, selectedStop.nameSc, selectedStop.nameEn);
+    L.marker([selectedStop.lat, selectedStop.lng], { icon, zIndexOffset: 1000 })
+      .bindTooltip(escapeHtml(title), { permanent: true, direction: 'top', offset: [0, -16] })
+      .addTo(group);
+
+    map.setView([selectedStop.lat, selectedStop.lng], Math.max(map.getZoom(), 15), {
+      animate: true,
+    });
+  }, [selectedStop, routeDetail, lang]);
+
+  // Render Strategic / Major Roads live traffic detectors layer
+  useEffect(() => {
+    const group = trafficLayerRef.current;
+    if (!group) return;
+    group.clearLayers();
+
+    if (!showTrafficLayer || trafficDetectors.length === 0) return;
+
+    for (const det of trafficDetectors) {
+      const color =
+        det.status === 'congested'
+          ? '#ef4444'
+          : det.status === 'moderate'
+            ? '#f59e0b'
+            : det.status === 'smooth'
+              ? '#10b981'
+              : '#64748b';
+
+      const statusLabel =
+        det.status === 'congested'
+          ? '擠塞 Congested'
+          : det.status === 'moderate'
+            ? '緩慢 Slow'
+            : det.status === 'smooth'
+              ? '暢順 Smooth'
+              : '未知';
+
+      const marker = L.circleMarker([det.lat, det.lng], {
+        radius: det.status === 'congested' ? 7 : 5.5,
+        color: '#ffffff',
+        weight: 1.5,
+        fillColor: color,
+        fillOpacity: 0.9,
+      });
+
+      const roadTitle = lang === 'en' ? det.roadNameEn : det.roadNameTc;
+      marker.bindPopup(`
+        <div style="padding:10px 12px;font-family:inherit;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
+            <span style="font-size:11px;font-weight:700;color:${color};text-transform:uppercase;">● ${statusLabel}</span>
+            <span style="font-size:10px;color:#64748b;">${escapeHtml(det.id)}</span>
+          </div>
+          <div style="font-weight:700;font-size:13px;color:#0f172a;margin-bottom:6px;">${escapeHtml(roadTitle)}</div>
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;background:#f8fafc;border-radius:8px;padding:6px;text-align:center;">
+            <div>
+              <div style="font-size:10px;color:#64748b;">平均車速</div>
+              <div style="font-weight:800;font-size:14px;color:${color};">${det.speedKmh ?? '--'} <span style="font-size:10px;">km/h</span></div>
+            </div>
+            <div>
+              <div style="font-size:10px;color:#64748b;">流量</div>
+              <div style="font-weight:700;font-size:13px;color:#0f172a;">${det.volume ?? '--'}</div>
+            </div>
+            <div>
+              <div style="font-size:10px;color:#64748b;">佔用率</div>
+              <div style="font-weight:700;font-size:13px;color:#0f172a;">${det.occupancy ?? '--'}%</div>
+            </div>
+          </div>
+        </div>
+      `);
+      marker.addTo(group);
+    }
+  }, [trafficDetectors, showTrafficLayer, lang]);
+
+  // Render Speed Enforcement Cameras layer
+  useEffect(() => {
+    const group = cameraLayerRef.current;
+    if (!group) return;
+    group.clearLayers();
+
+    if (!showCameraLayer || speedCameras.length === 0) return;
+
+    for (const cam of speedCameras) {
+      const icon = L.divIcon({
+        className: '',
+        iconSize: [22, 22],
+        iconAnchor: [11, 11],
+        html: `<div style="width:22px;height:22px;border-radius:6px;background:#1e293b;border:2px solid #f59e0b;color:#fbbf24;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:800;box-shadow:0 2px 6px rgba(0,0,0,0.35);">📷</div>`,
+      });
+      const marker = L.marker([cam.lat, cam.lng], { icon });
+      const title = lang === 'en' ? cam.locationEn : cam.locationTc;
+      marker.bindPopup(`
+        <div style="padding:10px 12px;">
+          <div style="font-size:11px;font-weight:700;color:#d97706;margin-bottom:3px;">偵速攝影機 Speed Camera #${escapeHtml(cam.id)}</div>
+          <div style="font-weight:700;font-size:12.5px;color:#0f172a;margin-bottom:4px;">${escapeHtml(title)}</div>
+          <div style="font-size:11px;color:#475569;">方向：${escapeHtml(lang === 'en' ? cam.directionEn : cam.directionTc)}</div>
+        </div>
+      `);
+      marker.addTo(group);
+    }
+  }, [speedCameras, showCameraLayer, lang]);
+
+  // Release follow-me on manual map drag, and allow desktop pin-drop when pickLocationMode is active
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const handleDrag = () => onUserMapDrag();
+    const handleClick = (e: L.LeafletMouseEvent) => {
+      if (pickLocationMode) {
+        onPickManualLocation(e.latlng.lat, e.latlng.lng);
+      }
+    };
+
+    map.on('dragstart', handleDrag);
+    map.on('click', handleClick);
+    const el = map.getContainer();
+    el.style.cursor = pickLocationMode ? 'crosshair' : '';
+
+    return () => {
+      map.off('dragstart', handleDrag);
+      map.off('click', handleClick);
+      el.style.cursor = '';
+    };
+  }, [onUserMapDrag, pickLocationMode, onPickManualLocation]);
+
+  // Render real-time walking footpath from user position to target bus stop / MTR station / boarding stop
+  useEffect(() => {
+    const group = walkLayerRef.current;
+    if (!group) return;
+    group.clearLayers();
+    if (!walkRoute || walkRoute.coordinates.length < 2) return;
+
+    // Outer halo for footpath clarity over HK LandsD street map
+    L.polyline(walkRoute.coordinates, {
+      color: '#ffffff',
+      weight: 9,
+      opacity: 0.9,
+      lineCap: 'round',
+      lineJoin: 'round',
+    }).addTo(group);
+
+    // Animated dashed sky-blue walking path
+    L.polyline(walkRoute.coordinates, {
+      color: '#0284c7',
+      weight: 5,
+      opacity: 0.95,
+      dashArray: '8 10',
+      className: 'hk-route-flow',
+      lineCap: 'round',
+      lineJoin: 'round',
+    }).addTo(group);
+
+    // Midpoint walking badge showing distance & walk minutes
+    const midPt = walkRoute.coordinates[Math.floor(walkRoute.coordinates.length / 2)];
+    if (midPt) {
+      const distTxt = formatDistance(walkRoute.distanceMeters, lang);
+      const minTxt = lang === 'en' ? `${walkRoute.durationMinutes} min walk` : `步行約 ${walkRoute.durationMinutes} 分`;
+      const pill = L.divIcon({
+        className: '',
+        iconSize: [120, 26],
+        iconAnchor: [60, 13],
+        html: `
+          <div style="
+            display:inline-flex;align-items:center;gap:4px;
+            background:#0369a1;color:#ffffff;
+            border:2px solid #ffffff;border-radius:9999px;
+            padding:2px 9px;font-size:11px;font-weight:800;white-space:nowrap;
+            box-shadow:0 4px 14px rgba(3,105,161,0.45);
+          ">
+            <span>🚶</span>
+            <span>${escapeHtml(distTxt)} · ${escapeHtml(minTxt)}</span>
+          </div>
+        `,
+      });
+      L.marker(midPt, { icon: pill, zIndexOffset: 1180, interactive: false }).addTo(group);
+    }
+  }, [walkRoute, lang]);
+
+  // Render real-time user GPS / Wi-Fi / Mobile Data position + rotating live compass direction cone!
+  useEffect(() => {
+    const group = userLayerRef.current;
+    const map = mapRef.current;
+    if (!group || !map) return;
+
+    if (!userPosition) {
+      group.clearLayers();
+      userMarkerRef.current = null;
+      userAccuracyCircleRef.current = null;
+      return;
+    }
+
+    const radius = Math.min(Math.max(userPosition.accuracyMeters || 25, 12), 450);
+    const hasHeading = userPosition.headingDeg !== null && Number.isFinite(userPosition.headingDeg);
+    const rot = hasHeading ? userPosition.headingDeg! : 0;
+
+    if (userAccuracyCircleRef.current) {
+      userAccuracyCircleRef.current.setLatLng([userPosition.lat, userPosition.lng]);
+      userAccuracyCircleRef.current.setRadius(radius);
+    } else {
+      userAccuracyCircleRef.current = L.circle([userPosition.lat, userPosition.lng], {
+        radius,
+        color: '#2563eb',
+        fillColor: '#38bdf8',
+        fillOpacity: 0.14,
+        weight: 1.5,
+        dashArray: userPosition.locationSource === 'gps' ? undefined : '4 4',
+      }).addTo(group);
+    }
+
+    const iconHtml = `
+      <div style="position:relative;width:84px;height:84px;display:flex;align-items:center;justify-content:center;pointer-events:none;">
+        ${
+          hasHeading
+            ? `
+          <div style="
+            position:absolute;inset:0;
+            transform:rotate(${rot}deg);
+            transition:transform 0.22s linear;
+            display:flex;align-items:flex-start;justify-content:center;
+          ">
+            <svg width="84" height="84" viewBox="0 0 84 84">
+              <defs>
+                <radialGradient id="hkCompassBeam" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#0284c7" stop-opacity="0.72"/>
+                  <stop offset="70%" stop-color="#38bdf8" stop-opacity="0.28"/>
+                  <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+                </radialGradient>
+              </defs>
+              <path d="M42 42 L20 6 A42 42 0 0 1 64 6 Z" fill="url(#hkCompassBeam)" />
+              <polygon points="42,10 37,20 47,20" fill="#0284c7" stroke="#ffffff" stroke-width="1.5" />
+            </svg>
+          </div>`
+            : ''
+        }
+        <span class="hk-pulse-ring" style="position:absolute;width:24px;height:24px;border-radius:9999px;background:#2563eb;opacity:0.45;"></span>
+        <span style="
+          position:relative;z-index:2;
+          width:18px;height:18px;border-radius:9999px;
+          background:#2563eb;border:3px solid #ffffff;
+          box-shadow:0 2px 10px rgba(37,99,235,0.65);
+        "></span>
+      </div>
+    `;
+
+    const icon = L.divIcon({
+      className: '',
+      iconSize: [84, 84],
+      iconAnchor: [42, 42],
+      html: iconHtml,
+    });
+
+    if (userMarkerRef.current) {
+      userMarkerRef.current.setLatLng([userPosition.lat, userPosition.lng]);
+      userMarkerRef.current.setIcon(icon);
+    } else {
+      userMarkerRef.current = L.marker([userPosition.lat, userPosition.lng], {
+        icon,
+        zIndexOffset: 1250,
+      }).addTo(group);
+    }
+
+    if (followMe) {
+      map.panTo([userPosition.lat, userPosition.lng], { animate: true, duration: 0.45 });
+    }
+  }, [userPosition, followMe]);
+
+  // Pan map when explicit focusPoint changes
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !focusPoint) return;
+    map.flyTo([focusPoint.lat, focusPoint.lng], focusPoint.zoom ?? Math.max(map.getZoom(), 15), {
+      duration: 0.65,
+    });
+  }, [focusPoint]);
+
+  return (
+    <div className="relative h-full w-full">
+      <div
+        ref={containerRef}
+        className="h-full w-full z-0"
+        aria-label="Hong Kong Real-Time Transit Map"
+      />
+      {!isDesktop && (
+        <div className="fixed left-3 top-[54px] z-[855] flex flex-col rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg border border-slate-200/80 dark:border-slate-700 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => mapRef.current?.zoomIn()}
+            className="w-9 h-9 flex items-center justify-center text-slate-800 dark:text-white active:bg-slate-200 dark:active:bg-slate-800 border-b border-slate-200/80 dark:border-slate-700 cursor-pointer"
+            aria-label="Zoom in"
+          >
+            <Plus className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => mapRef.current?.zoomOut()}
+            className="w-9 h-9 flex items-center justify-center text-slate-800 dark:text-white active:bg-slate-200 dark:active:bg-slate-800 cursor-pointer"
+            aria-label="Zoom out"
+          >
+            <Minus className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
