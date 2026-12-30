@@ -118,6 +118,7 @@ import {
   samplePolylineAtRatio,
 } from '../utils/geometry3d';
 import { haversineMeters, smoothAngleDeg } from '../utils/geo';
+import { buildPolylineSampler, buildVehicleModel, metersPerPixel } from '../utils/vehicleModel3d';
 import {
   create3DHumanAvatarHtml,
   createGroundCompassConeHtml,
@@ -157,6 +158,12 @@ const TRAFFIC_HEX: Record<TrafficLevel, string> = {
 };
 
 const EMPTY_FC: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
+
+const VEHICLE_TAG_DOT: Record<TrafficLevel, string> = {
+  smooth: '#22c55e',
+  moderate: '#f59e0b',
+  congested: '#ef4444',
+};
 
 type BuildingStyleMode = 'outline' | 'blueprint';
 
@@ -648,6 +655,8 @@ export function TransitMap3D({
       addSourceSafe('route-3d-pillars');
       addSourceSafe('walk-route-line');
       addSourceSafe('walk-3d-ribbon');
+      addSourceSafe('live-vehicles-3d');
+      addSourceSafe('live-vehicles-shadow');
 
       // MTR Network Background Overlay (with parallel track line-offset so Green KTL, Red TWL, Teal AEL & Orange TCL never hide each other!)
       if (!map.getLayer('mtr-net-lines-layer')) {
@@ -729,6 +738,20 @@ export function TransitMap3D({
       }
 
       // C. TRUE 3D FLOATING ELEVATED ROUTE RIBBON (fill-extrusion hovering above Hong Kong streets!)
+      // C0. Soft ground shadows cast by the live 3D vehicles riding on the elevated ribbon
+      if (!map.getLayer('live-vehicles-shadow-layer')) {
+        map.addLayer({
+          id: 'live-vehicles-shadow-layer',
+          type: 'fill',
+          source: 'live-vehicles-shadow',
+          paint: {
+            'fill-color': '#000000',
+            'fill-opacity': isDark ? 0.42 : 0.2,
+            'fill-antialias': true,
+          },
+        });
+      }
+
       if (!map.getLayer('route-3d-ribbon-layer')) {
         map.addLayer({
           id: 'route-3d-ribbon-layer',
@@ -755,6 +778,22 @@ export function TransitMap3D({
             'fill-extrusion-base': 0,
             'fill-extrusion-height': ['get', 'height'],
             'fill-extrusion-opacity': 0.88,
+            'fill-extrusion-vertical-gradient': true,
+          },
+        });
+      }
+
+      // D2. LIVE 3D VEHICLE MODELS (MTR trains / double-decker buses / minibuses riding ON the ribbon)
+      if (!map.getLayer('live-vehicles-3d-layer')) {
+        map.addLayer({
+          id: 'live-vehicles-3d-layer',
+          type: 'fill-extrusion',
+          source: 'live-vehicles-3d',
+          paint: {
+            'fill-extrusion-color': ['get', 'color'],
+            'fill-extrusion-base': ['get', 'base'],
+            'fill-extrusion-height': ['get', 'height'],
+            'fill-extrusion-opacity': 1,
             'fill-extrusion-vertical-gradient': true,
           },
         });
@@ -1331,71 +1370,179 @@ export function TransitMap3D({
     }
   }, [routeDetail, isDesktop, styleLoaded, pitchPreset]);
 
-  // Render Live Gliding 3D Vehicles (MTR Trains, Buses, Minibuses, Light Rail)
+  // Render Live 3D VEHICLE MODELS (MTR trains, double-decker buses, minibuses, light rail) riding the ribbon
   useEffect(() => {
     const map = mapRef.current;
     vehicleMarkersRef.current.forEach((v) => v.marker.remove());
     vehicleMarkersRef.current = [];
+    if (!map || !styleLoaded) return;
 
-    if (!map || !styleLoaded || !routeDetail || !routeDynamics) return;
-    if (routeDynamics.routeId !== routeDetail.route.id || routeDynamics.vehicles.length === 0) return;
+    const partsSrc = map.getSource('live-vehicles-3d') as maplibregl.GeoJSONSource | undefined;
+    const shadowSrc = map.getSource('live-vehicles-shadow') as maplibregl.GeoJSONSource | undefined;
+    const clearModels = () => {
+      partsSrc?.setData(EMPTY_FC);
+      shadowSrc?.setData(EMPTY_FC);
+    };
+
+    if (
+      !partsSrc ||
+      !shadowSrc ||
+      !routeDetail ||
+      !routeDynamics ||
+      routeDynamics.routeId !== routeDetail.route.id ||
+      routeDynamics.vehicles.length === 0
+    ) {
+      clearModels();
+      return;
+    }
 
     const geom: [number, number][] =
       routeDetail.geometry.length >= 2
         ? routeDetail.geometry
         : routeDetail.stops.map((s) => [s.lat, s.lng]);
+    const sampler = buildPolylineSampler(geom);
+    if (sampler.totalMeters <= 0) {
+      clearModels();
+      return;
+    }
 
-    const color = routeDetail.route.color || '#E31E24';
+    const routeColor = routeDetail.route.color || '#E31E24';
+    const stops = routeDetail.stops;
+
+    // Work out which ribbon height each vehicle rides on (journey span ribbon is raised to 40m)
+    const hasSegments = showDynamicRouteTraffic && routeDynamics.segments.length > 0;
+    const fromIdx = selectedStop
+      ? stops.findIndex((s) => s.stopId === selectedStop.stopId && s.mode === selectedStop.mode)
+      : -1;
+    const toIdx = destinationStop
+      ? stops.findIndex((s) => s.stopId === destinationStop.stopId && s.mode === destinationStop.mode)
+      : -1;
+    const hasJourney = hasSegments && fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx;
+    const spanMin = Math.min(fromIdx, toIdx);
+    const spanMax = Math.max(fromIdx, toIdx);
+
     const createdAt = Date.now();
-    const list: { marker: maplibregl.Marker; vehicle: LiveRouteVehicle }[] = [];
+    const isMobile = window.innerWidth < 1024;
 
-    for (const v of routeDynamics.vehicles) {
-      const dotColor = TRAFFIC_HEX[v.trafficStatus];
-      const isRev = v.direction === 'REVERSE';
-      const arrow = isRev ? '◀' : '▶';
-      const etaLabel = v.etaToNextStopMin < 0.7 ? '進站' : `${Math.round(v.etaToNextStopMin)}m`;
+    const items = routeDynamics.vehicles.map((v) => {
+      const travelSign: 1 | -1 =
+        v.speedProgressPerSec !== 0
+          ? v.speedProgressPerSec > 0
+            ? 1
+            : -1
+          : v.direction === 'REVERSE'
+            ? -1
+            : 1;
+      const nextIdx = stops.findIndex((s) => s.seq === v.nextStopSeq);
+      const segIdx = travelSign === 1 ? nextIdx - 1 : nextIdx;
+      const inJourney = hasJourney && segIdx >= spanMin && segIdx < spanMax;
+      const deck = (inJourney ? 40 : 26) + 0.6;
 
+      // Compact floating live ETA tag hovering above each 3D vehicle
       const el = document.createElement('div');
+      el.style.pointerEvents = 'none';
+      const etaLabel = v.etaToNextStopMin < 0.7 ? '進站' : `${Math.round(v.etaToNextStopMin)}分`;
+      const dot = VEHICLE_TAG_DOT[v.trafficStatus] ?? '#22c55e';
       el.innerHTML = `
         <div style="
-          display:inline-flex;align-items:center;gap:4px;
-          background:${isRev ? '#0f172a' : '#020617'};color:#ffffff;
-          border:2px solid ${isRev ? '#38bdf8' : color};
-          border-radius:9999px;padding:3px 8px;
-          font-size:10.5px;font-weight:800;white-space:nowrap;
-          box-shadow:0 8px 20px rgba(2,6,23,0.55);
-          transform:translateY(-8px);
+          display:inline-flex;align-items:center;gap:3px;
+          background:rgba(2,6,23,0.86);color:#ffffff;
+          border:1.5px solid ${routeColor};
+          border-radius:9999px;padding:1px 6px;
+          font-size:9.5px;font-weight:800;white-space:nowrap;line-height:1.35;
+          box-shadow:0 4px 12px rgba(2,6,23,0.45);
+          backdrop-filter:blur(4px);
         ">
-          <span style="width:7px;height:7px;border-radius:9999px;background:${dotColor};box-shadow:0 0 8px ${dotColor};display:inline-block;"></span>
+          <span style="width:6px;height:6px;border-radius:9999px;background:${dot};box-shadow:0 0 6px ${dot};display:inline-block;"></span>
           <span style="display:inline-flex;align-items:center;">${vehicleSvg(v.mode)}</span>
-          <span style="font-size:9px;opacity:0.85;">${arrow}</span>
           <span style="color:#fde047;">${escapeHtml(etaLabel)}</span>
         </div>
       `;
-      el.title = `${routeDetail.route.operator} ${v.route} · ${v.directionLabelTc} · 下站 ${v.nextStopNameTc}`;
+      const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
+        .setLngLat([v.lng, v.lat])
+        .addTo(map);
 
-      const marker = new maplibregl.Marker({ element: el }).setLngLat([v.lng, v.lat]).addTo(map);
-      list.push({ marker, vehicle: v });
-    }
+      return { vehicle: v, marker, travelSign, deck };
+    });
 
-    vehicleMarkersRef.current = list;
+    vehicleMarkersRef.current = items.map(({ marker, vehicle }) => ({ marker, vehicle }));
 
-    const tick = window.setInterval(() => {
+    let lastTops: { lat: number; top: number }[] = [];
+
+    // Lift the ETA tags so they float just above each vehicle roof (accounts for zoom & 3D pitch)
+    const updateTagOffsets = () => {
+      const zoom = map.getZoom();
+      const pitchRad = (map.getPitch() * Math.PI) / 180;
+      const showTags = zoom >= 12.8;
+      items.forEach((it, i) => {
+        const info = lastTops[i];
+        const el = it.marker.getElement();
+        el.style.display = showTags && info ? '' : 'none';
+        if (!info) return;
+        const mpp = metersPerPixel(info.lat, zoom);
+        const lift = (info.top / mpp) * Math.sin(pitchRad) + 6;
+        it.marker.setOffset([0, -Math.min(lift, 220)]);
+      });
+    };
+
+    const renderFrame = () => {
+      const zoom = map.getZoom();
       const elapsedSec = (Date.now() - createdAt) / 1000;
-      for (const item of list) {
-        const nextRatio = Math.min(
+      const parts: GeoJSON.Feature[] = [];
+      const shadows: GeoJSON.Feature[] = [];
+      const tops: { lat: number; top: number }[] = [];
+
+      for (const it of items) {
+        const ratio = Math.min(
           0.995,
-          Math.max(0.005, item.vehicle.progressRatio + item.vehicle.speedProgressPerSec * elapsedSec),
+          Math.max(0.005, it.vehicle.progressRatio + it.vehicle.speedProgressPerSec * elapsedSec),
         );
-        const pt = samplePolylineAtRatio(geom, nextRatio);
-        item.marker.setLngLat([pt.lng, pt.lat]);
+        const model = buildVehicleModel(
+          it.vehicle,
+          sampler,
+          ratio * sampler.totalMeters,
+          it.travelSign,
+          routeColor,
+          it.deck,
+          zoom,
+        );
+        parts.push(...model.parts);
+        shadows.push(...model.shadows);
+        tops.push({ lat: model.anchor.lat, top: model.topAltitude });
+        it.marker.setLngLat([model.anchor.lng, model.anchor.lat]);
       }
-    }, 1000);
+
+      partsSrc.setData({ type: 'FeatureCollection', features: parts });
+      shadowSrc.setData({ type: 'FeatureCollection', features: shadows });
+      lastTops = tops;
+      updateTagOffsets();
+    };
+
+    renderFrame();
+
+    // Smooth gliding: ~4 fps on desktop, ~2.5 fps on mobile (keeps iPhone GPU + touch fully responsive)
+    const frameMs = isMobile ? 400 : 250;
+    const tick = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      renderFrame();
+    }, frameMs);
+
+    // Rebuild model scale immediately after zooming so vehicles stay legible, and re-lift tags on pitch
+    const onZoomEnd = () => renderFrame();
+    const onPitch = () => updateTagOffsets();
+    map.on('zoomend', onZoomEnd);
+    map.on('pitch', onPitch);
+    map.on('zoom', onPitch);
 
     return () => {
       window.clearInterval(tick);
+      map.off('zoomend', onZoomEnd);
+      map.off('pitch', onPitch);
+      map.off('zoom', onPitch);
+      items.forEach((it) => it.marker.remove());
+      clearModels();
     };
-  }, [routeDetail, routeDynamics, styleLoaded]);
+  }, [routeDetail, routeDynamics, styleLoaded, showDynamicRouteTraffic, selectedStop, destinationStop]);
 
   // Render 3D Elevated Walking Footpath
   useEffect(() => {
