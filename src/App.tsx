@@ -942,28 +942,48 @@ export default function App() {
         <>
           {/* Mobile Swipeable Bottom Sheet Header */}
           <section
-            className={`fixed left-0 right-0 bottom-[60px] z-[880] bg-white/97 dark:bg-slate-950/97 backdrop-blur-xl rounded-t-3xl shadow-[0_-12px_36px_rgba(15,23,42,0.22)] border-t border-slate-200 dark:border-slate-800 flex flex-col transition-all duration-300 ease-out ${sheetHeightClass}`}
+            style={{
+              bottom: 'calc(54px + env(safe-area-inset-bottom, 0px))',
+              maxHeight: 'calc(100dvh - 108px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px))',
+              transform: 'translateZ(0)',
+            }}
+            className={`fixed left-0 right-0 z-[900] bg-white/97 dark:bg-slate-950/97 backdrop-blur-xl rounded-t-3xl shadow-[0_-12px_36px_rgba(15,23,42,0.22)] border-t border-slate-200 dark:border-slate-800 flex flex-col transition-all duration-300 ease-out ${sheetHeightClass}`}
           >
-            {/* Sheet Drag Handle & Snap Switcher (supports real finger swipe up/down!) */}
+            {/* Sheet Drag Handle & Snap Switcher (supports finger swipe up/down AND single tap to expand!) */}
             <div
               onTouchStart={(e) => {
-                (e.currentTarget as HTMLDivElement).dataset.startY = String(e.touches[0]?.clientY ?? 0);
+                e.stopPropagation();
+                const el = e.currentTarget as HTMLDivElement;
+                el.dataset.startY = String(e.touches[0]?.clientY ?? 0);
+                el.dataset.justSwiped = '0';
               }}
               onTouchEnd={(e) => {
-                const startY = Number((e.currentTarget as HTMLDivElement).dataset.startY ?? 0);
+                e.stopPropagation();
+                const el = e.currentTarget as HTMLDivElement;
+                const startY = Number(el.dataset.startY ?? 0);
                 const endY = e.changedTouches[0]?.clientY ?? startY;
                 const dy = endY - startY;
-                if (dy < -30) {
+                if (dy < -18) {
+                  el.dataset.justSwiped = '1';
                   setSheetSnap((s) => (s === 'peek' ? 'half' : 'full'));
-                } else if (dy > 30) {
+                } else if (dy > 18) {
+                  el.dataset.justSwiped = '1';
                   setSheetSnap((s) => (s === 'full' ? 'half' : 'peek'));
                 }
               }}
-              className="px-4 pt-2 pb-1.5 flex flex-col gap-1 border-b border-slate-100 dark:border-slate-800/80 shrink-0 touch-none"
+              onClick={(e) => {
+                const el = e.currentTarget as HTMLDivElement;
+                if (el.dataset.justSwiped === '1') {
+                  el.dataset.justSwiped = '0';
+                  return;
+                }
+                setSheetSnap((s) => (s === 'peek' ? 'half' : s === 'half' ? 'full' : 'peek'));
+              }}
+              className="px-4 pt-2.5 pb-2 flex flex-col gap-1.5 border-b border-slate-100 dark:border-slate-800/80 shrink-0 touch-none cursor-pointer"
             >
-              <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto" />
-              <div className="flex items-center justify-between">
-              <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 truncate max-w-[60%]">
+              <div className="w-11 h-1.5 rounded-full bg-slate-300 dark:bg-slate-600 mx-auto" />
+              <div className="flex items-center justify-between gap-2">
+              <div className="text-[11.5px] font-bold text-slate-500 dark:text-slate-300 truncate max-w-[62%]">
                 {routeDetail
                   ? `${routeDetail.route.operator} ${routeDetail.route.route} → ${pickLang(
                       lang,
@@ -978,10 +998,11 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() =>
-                  setSheetSnap((s) => (s === 'peek' ? 'half' : s === 'half' ? 'full' : 'peek'))
-                }
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSheetSnap((s) => (s === 'peek' ? 'half' : s === 'half' ? 'full' : 'peek'));
+                }}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-slate-100 dark:bg-slate-800 active:bg-sky-500/30 text-[11px] font-bold text-slate-700 dark:text-slate-100 cursor-pointer touch-manipulation shrink-0"
               >
                 {sheetSnap === 'full' ? (
                   <>
@@ -1002,6 +1023,9 @@ export default function App() {
               <SearchAndRoutePanel
                 lang={lang}
                 query={query}
+                onSearchInputFocus={() => {
+                  if (sheetSnap === 'peek') setSheetSnap('full');
+                }}
                 onQueryChange={(val) => {
                   setQuery(val);
                   if (sheetSnap === 'peek') setSheetSnap('full');

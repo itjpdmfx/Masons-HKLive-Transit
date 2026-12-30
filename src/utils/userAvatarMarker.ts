@@ -8,30 +8,24 @@ import type { Language } from '../../shared/types';
 export function createGroundCompassConeHtml(headingDeg: number | null, size = 104): string {
   const hasHeading = headingDeg !== null && Number.isFinite(headingDeg);
   const rot = hasHeading ? headingDeg! : 0;
-  const half = size / 2;
 
   return `
     <div style="position:relative;width:${size}px;height:${size}px;display:flex;align-items:center;justify-content:center;pointer-events:none;">
-      ${
-        hasHeading
-          ? `<div style="position:absolute;inset:0;transform:rotate(${rot}deg);transition:transform 0.2s linear;display:flex;align-items:flex-start;justify-content:center;">
-              <svg width="${size}" height="${size}" viewBox="0 0 104 104">
-                <defs>
-                  <radialGradient id="hkHumanBeam" cx="50%" cy="50%" r="50%">
-                    <stop offset="0%" stop-color="#0284c7" stop-opacity="0.82"/>
-                    <stop offset="62%" stop-color="#38bdf8" stop-opacity="0.34"/>
-                    <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
-                  </radialGradient>
-                </defs>
-                <path d="M52 52 L22 6 A52 52 0 0 1 82 6 Z" fill="url(#hkHumanBeam)" />
-                <polygon points="52,9 45,21 59,21" fill="#0284c7" stroke="#ffffff" stroke-width="2" stroke-linejoin="round" />
-              </svg>
-            </div>`
-          : ''
-      }
-      <span class="hk-pulse-ring" style="position:absolute;width:36px;height:36px;border-radius:9999px;background:#0ea5e9;opacity:0.42;"></span>
-      <span style="position:relative;width:24px;height:24px;border-radius:9999px;background:rgba(14,165,233,0.22);border:2.5px solid #0284c7;box-shadow:0 0 0 3px rgba(255,255,255,0.85);"></span>
-      <span style="position:absolute;width:${half * 0}px;"></span>
+      <div data-hk-compass-rotor style="position:absolute;inset:0;transform:rotate(${rot}deg);opacity:${hasHeading ? 1 : 0};transition:transform 0.28s ease-out, opacity 0.2s ease;display:flex;align-items:flex-start;justify-content:center;pointer-events:none;">
+        <svg width="${size}" height="${size}" viewBox="0 0 104 104">
+          <defs>
+            <radialGradient id="hkHumanBeam" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stop-color="#0284c7" stop-opacity="0.82"/>
+              <stop offset="62%" stop-color="#38bdf8" stop-opacity="0.34"/>
+              <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+            </radialGradient>
+          </defs>
+          <path d="M52 52 L22 6 A52 52 0 0 1 82 6 Z" fill="url(#hkHumanBeam)" />
+          <polygon points="52,9 45,21 59,21" fill="#0284c7" stroke="#ffffff" stroke-width="2" stroke-linejoin="round" />
+        </svg>
+      </div>
+      <span class="hk-pulse-ring" style="position:absolute;width:36px;height:36px;border-radius:9999px;background:#0ea5e9;opacity:0.42;pointer-events:none;"></span>
+      <span style="position:relative;width:24px;height:24px;border-radius:9999px;background:rgba(14,165,233,0.22);border:2.5px solid #0284c7;box-shadow:0 0 0 3px rgba(255,255,255,0.85);pointer-events:none;"></span>
     </div>
   `;
 }

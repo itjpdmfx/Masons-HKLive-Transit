@@ -870,20 +870,35 @@ export function TransitMap({
       }).addTo(group);
     }
 
-    const icon = L.divIcon({
-      className: '',
-      iconSize: [104, 104],
-      iconAnchor: [52, 52],
-      html: create2DHumanWithCompassHtml(userPosition.headingDeg, lang, isMoving),
-    });
+    const hasHeading = userPosition.headingDeg !== null && Number.isFinite(userPosition.headingDeg);
 
     if (userMarkerRef.current) {
       userMarkerRef.current.setLatLng([userPosition.lat, userPosition.lng]);
-      userMarkerRef.current.setIcon(icon);
+      const el = userMarkerRef.current.getElement();
+      const rotor = el?.querySelector('[data-hk-compass-rotor]') as HTMLElement | null;
+      if (rotor) {
+        rotor.style.opacity = hasHeading ? '1' : '0';
+        if (hasHeading) rotor.style.transform = `rotate(${userPosition.headingDeg}deg)`;
+      } else {
+        const icon = L.divIcon({
+          className: '',
+          iconSize: [104, 104],
+          iconAnchor: [52, 52],
+          html: create2DHumanWithCompassHtml(userPosition.headingDeg, lang, isMoving),
+        });
+        userMarkerRef.current.setIcon(icon);
+      }
     } else {
+      const icon = L.divIcon({
+        className: '',
+        iconSize: [104, 104],
+        iconAnchor: [52, 52],
+        html: create2DHumanWithCompassHtml(userPosition.headingDeg, lang, isMoving),
+      });
       userMarkerRef.current = L.marker([userPosition.lat, userPosition.lng], {
         icon,
         zIndexOffset: 1250,
+        interactive: false,
       }).addTo(group);
     }
 

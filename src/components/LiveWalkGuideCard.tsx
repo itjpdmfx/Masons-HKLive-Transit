@@ -158,8 +158,12 @@ export function LiveWalkGuideCard({
 
   return (
     <div
-      style={!isDesktop ? { top: 'var(--mobile-hud-top)' } : undefined}
-      className={`fixed z-[860] pointer-events-auto ${
+      style={
+        !isDesktop
+          ? { top: 'var(--mobile-hud-top)', transform: 'translateZ(0)' }
+          : { transform: 'translateZ(0)' }
+      }
+      className={`fixed z-[890] pointer-events-auto ${
         isDesktop
           ? 'bottom-5 left-[442px] w-[390px] max-w-[calc(100vw-470px)]'
           : 'left-3 right-3'
@@ -196,13 +200,13 @@ export function LiveWalkGuideCard({
             )}
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             {position && (
               <button
                 type="button"
                 onClick={onToggleFollow}
-                className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition cursor-pointer ${
-                  followMe ? 'bg-sky-500 text-slate-950' : 'bg-white/10 text-slate-300 hover:bg-white/20'
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer touch-manipulation ${
+                  followMe ? 'bg-sky-500 text-slate-950' : 'bg-white/10 text-slate-200 hover:bg-white/20 active:bg-white/25'
                 }`}
               >
                 {followMe ? '跟隨中' : '居中'}
@@ -212,23 +216,28 @@ export function LiveWalkGuideCard({
             <button
               type="button"
               onClick={onTogglePickMode}
-              className={`p-1 rounded-md text-[10px] font-bold transition cursor-pointer ${
+              className={`w-8 h-8 flex items-center justify-center rounded-lg text-[10px] font-bold transition cursor-pointer touch-manipulation ${
                 pickLocationMode
                   ? 'bg-violet-500 text-white'
-                  : 'bg-white/10 text-slate-300 hover:bg-white/20'
+                  : 'bg-white/10 text-slate-200 hover:bg-white/20 active:bg-white/25'
               }`}
               title="在地圖點選設定我的位置 (桌面版適用)"
+              aria-label="在地圖點選設定位置"
             >
-              <Crosshair className="w-3.5 h-3.5" />
+              <Crosshair className="w-4 h-4" />
             </button>
 
             <button
               type="button"
-              onClick={onStopTracking}
-              className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+              onClick={(e) => {
+                e.stopPropagation();
+                onStopTracking();
+              }}
+              className="w-8 h-8 flex items-center justify-center rounded-lg bg-white/15 text-white hover:bg-rose-500/80 active:bg-rose-500 cursor-pointer touch-manipulation transition"
               title="關閉實時定位"
+              aria-label="關閉實時定位"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
         </div>

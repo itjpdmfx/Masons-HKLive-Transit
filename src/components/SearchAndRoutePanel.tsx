@@ -45,6 +45,7 @@ interface SearchAndRoutePanelProps {
   lang: Language;
   query: string;
   onQueryChange: (q: string) => void;
+  onSearchInputFocus?: () => void;
   modeFilter: TransportMode | 'ALL';
   onModeFilterChange: (m: TransportMode | 'ALL') => void;
   searchResult: SearchResponse | null;
@@ -108,6 +109,7 @@ export function SearchAndRoutePanel({
   lang,
   query,
   onQueryChange,
+  onSearchInputFocus,
   modeFilter,
   onModeFilterChange,
   searchResult,
@@ -818,12 +820,13 @@ export function SearchAndRoutePanel({
             <input
               type="text"
               value={query}
+              onFocus={() => onSearchInputFocus?.()}
               onChange={(e) => {
                 onClearNearby();
                 onQueryChange(e.target.value);
               }}
               placeholder={t.searchPlaceholder}
-              className="w-full pl-9 pr-8 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800/90 text-sm font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500 transition"
+              className="w-full pl-9 pr-8 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800/90 text-sm font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500 transition select-text"
             />
             {query && (
               <button

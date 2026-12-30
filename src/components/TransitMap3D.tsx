@@ -24,7 +24,7 @@ import {
   polylineToRibbonPolygon,
   samplePolylineAtRatio,
 } from '../utils/geometry3d';
-import { smoothAngleDeg } from '../utils/geo';
+import { haversineMeters, smoothAngleDeg } from '../utils/geo';
 import {
   create3DHumanAvatarHtml,
   createGroundCompassConeHtml,
@@ -196,6 +196,8 @@ export function TransitMap3D({
   const vehicleMarkersRef = useRef<{ marker: maplibregl.Marker; vehicle: LiveRouteVehicle }[]>([]);
   const userConeMarkerRef = useRef<maplibregl.Marker | null>(null);
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const userAvatarKeyRef = useRef<string>('');
+  const lastFollowCameraRef = useRef<{ lat: number; lng: number; heading: number | null; ts: number } | null>(null);
   const cameraMarkersRef = useRef<maplibregl.Marker[]>([]);
   const popupRef = useRef<maplibregl.Popup | null>(null);
   const tourBearingRef = useRef<number | null>(null);
@@ -773,6 +775,8 @@ export function TransitMap3D({
       userConeMarkerRef.current = null;
       userMarkerRef.current?.remove();
       userMarkerRef.current = null;
+      userAvatarKeyRef.current = '';
+      lastFollowCameraRef.current = null;
       popupRef.current?.remove();
       map.remove();
       mapRef.current = null;
@@ -1252,6 +1256,7 @@ export function TransitMap3D({
   }, [walkRoute, styleLoaded]);
 
   // Render Real-Time User GPS as a 3D Standing Human Figurine + Flat Ground Compass Beam!
+  // Reuses existing MapLibre markers in-place (zero DOM/SVG churn on iOS Safari compass updates!)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleLoaded) return;
@@ -1261,47 +1266,89 @@ export function TransitMap3D({
       userConeMarkerRef.current = null;
       userMarkerRef.current?.remove();
       userMarkerRef.current = null;
+      userAvatarKeyRef.current = '';
+      lastFollowCameraRef.current = null;
       return;
     }
 
     const hasHeading = userPosition.headingDeg !== null && Number.isFinite(userPosition.headingDeg);
     const isMoving = (userPosition.speedMps ?? 0) > 0.4;
 
-    // 1. Ground-flat compass beam & pulsing spot (`pitchAlignment: 'map'` lies naturally on the road!)
-    const coneEl = document.createElement('div');
-    coneEl.innerHTML = createGroundCompassConeHtml(userPosition.headingDeg, 104);
-    userConeMarkerRef.current?.remove();
-    userConeMarkerRef.current = new maplibregl.Marker({
-      element: coneEl,
-      anchor: 'center',
-      rotationAlignment: 'map',
-      pitchAlignment: 'map',
-    })
-      .setLngLat([userPosition.lng, userPosition.lat])
-      .addTo(map);
+    // 1. Ground-flat compass beam & pulsing spot (`pitchAlignment: 'map'`) — update in place!
+    if (!userConeMarkerRef.current) {
+      const coneEl = document.createElement('div');
+      coneEl.style.pointerEvents = 'none';
+      coneEl.innerHTML = createGroundCompassConeHtml(userPosition.headingDeg, 104);
+      userConeMarkerRef.current = new maplibregl.Marker({
+        element: coneEl,
+        anchor: 'center',
+        rotationAlignment: 'map',
+        pitchAlignment: 'map',
+      })
+        .setLngLat([userPosition.lng, userPosition.lat])
+        .addTo(map);
+    } else {
+      userConeMarkerRef.current.setLngLat([userPosition.lng, userPosition.lat]);
+      const rotor = userConeMarkerRef.current
+        .getElement()
+        .querySelector('[data-hk-compass-rotor]') as HTMLElement | null;
+      if (rotor) {
+        rotor.style.opacity = hasHeading ? '1' : '0';
+        if (hasHeading) rotor.style.transform = `rotate(${userPosition.headingDeg}deg)`;
+      }
+    }
 
-    // 2. Upright standing 3D Human Figurine (`pitchAlignment: 'viewport'` stays standing tall in 3D!)
-    const humanEl = document.createElement('div');
-    humanEl.innerHTML = create3DHumanAvatarHtml(lang, isMoving);
-    userMarkerRef.current?.remove();
-    userMarkerRef.current = new maplibregl.Marker({
-      element: humanEl,
-      anchor: 'bottom',
-      offset: [0, 6],
-      rotationAlignment: 'viewport',
-      pitchAlignment: 'viewport',
-    })
-      .setLngLat([userPosition.lng, userPosition.lat])
-      .addTo(map);
+    // 2. Upright standing 3D Human Figurine (`pitchAlignment: 'viewport'`) — only re-render HTML if lang/moving changes!
+    const avatarKey = `${lang}:${isMoving ? '1' : '0'}`;
+    if (!userMarkerRef.current) {
+      const humanEl = document.createElement('div');
+      humanEl.style.pointerEvents = 'none';
+      humanEl.innerHTML = create3DHumanAvatarHtml(lang, isMoving);
+      userAvatarKeyRef.current = avatarKey;
+      userMarkerRef.current = new maplibregl.Marker({
+        element: humanEl,
+        anchor: 'bottom',
+        offset: [0, 6],
+        rotationAlignment: 'viewport',
+        pitchAlignment: 'viewport',
+      })
+        .setLngLat([userPosition.lng, userPosition.lat])
+        .addTo(map);
+    } else {
+      userMarkerRef.current.setLngLat([userPosition.lng, userPosition.lat]);
+      if (userAvatarKeyRef.current !== avatarKey) {
+        userMarkerRef.current.getElement().innerHTML = create3DHumanAvatarHtml(lang, isMoving);
+        userAvatarKeyRef.current = avatarKey;
+      }
+    }
 
+    // Throttle follow-camera easing so iOS Safari touch taps & gestures are never interrupted
     if (followMe && !isTouring) {
-      map.easeTo({
-        center: [userPosition.lng, userPosition.lat],
-        bearing: hasHeading ? userPosition.headingDeg! : map.getBearing(),
-        pitch: 62,
-        zoom: Math.max(map.getZoom(), 16.3),
-        duration: 450,
-      });
+      const now = Date.now();
+      const prev = lastFollowCameraRef.current;
+      const moved = prev ? haversineMeters(prev.lat, prev.lng, userPosition.lat, userPosition.lng) : Infinity;
+      const headingDelta =
+        prev && hasHeading && prev.heading !== null
+          ? Math.abs((((userPosition.headingDeg! - prev.heading) % 360) + 540) % 360 - 180)
+          : hasHeading && !prev?.heading
+            ? 180
+            : 0;
+
+      if (!prev || (now - prev.ts >= 900 && (moved >= 6 || headingDelta >= 12))) {
+        lastFollowCameraRef.current = {
+          lat: userPosition.lat,
+          lng: userPosition.lng,
+          heading: hasHeading ? userPosition.headingDeg! : null,
+          ts: now,
+        };
+        map.easeTo({
+          center: [userPosition.lng, userPosition.lat],
+          bearing: hasHeading ? userPosition.headingDeg! : map.getBearing(),
+          pitch: 62,
+          zoom: Math.max(map.getZoom(), 16.3),
+          duration: 450,
+        });
+      }
     }
   }, [userPosition, followMe, isTouring, styleLoaded, lang]);
 

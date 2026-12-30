@@ -41,23 +41,47 @@ export function useLiveLocation() {
   const compassActiveRef = useRef(false);
   const fallbackAttemptedRef = useRef(false);
   const orientationCleanupRef = useRef<(() => void) | null>(null);
+  const trackingSessionRef = useRef(0);
+  const lastCommittedHeadingRef = useRef<number | null>(null);
+  const lastHeadingEmitTsRef = useRef(0);
+  const lastPosEmitTsRef = useRef(0);
 
-  const applyHeadingUpdate = useCallback((rawDeg: number, source: HeadingSourceType) => {
-    const smoothed = smoothAngleDeg(headingRef.current, rawDeg, source === 'compass' ? 0.3 : 0.45);
+  const applyHeadingUpdate = useCallback((rawDeg: number, source: HeadingSourceType, sessionId: number) => {
+    if (sessionId !== trackingSessionRef.current) return;
+    const smoothed = smoothAngleDeg(headingRef.current, rawDeg, source === 'compass' ? 0.25 : 0.45);
     headingRef.current = smoothed;
     headingSourceRef.current = source;
+
+    // Throttle React state updates on iOS Safari (deviceorientation fires at 60Hz!)
+    // Prevents freezing touch events (closing GPS bar / dragging bottom sheet) on iPhone.
+    const now = Date.now();
+    const rounded = Math.round(smoothed) % 360;
+    const prevCommitted = lastCommittedHeadingRef.current;
+    const delta =
+      prevCommitted === null
+        ? 360
+        : Math.abs((((rounded - prevCommitted) % 360) + 540) % 360 - 180);
+
+    if (prevCommitted !== null && (delta < 3 || now - lastHeadingEmitTsRef.current < 350)) {
+      return;
+    }
+
+    lastCommittedHeadingRef.current = rounded;
+    lastHeadingEmitTsRef.current = now;
     setPosition((prev) =>
       prev
-        ? {
-            ...prev,
-            headingDeg: Math.round(smoothed),
-            headingSource: source,
-          }
+        ? prev.headingDeg === rounded && prev.headingSource === source
+          ? prev
+          : {
+              ...prev,
+              headingDeg: rounded,
+              headingSource: source,
+            }
         : prev,
     );
   }, []);
 
-  const attachCompassListeners = useCallback(() => {
+  const attachCompassListeners = useCallback((sessionId: number) => {
     if (orientationCleanupRef.current) {
       orientationCleanupRef.current();
       orientationCleanupRef.current = null;
@@ -70,6 +94,7 @@ export function useLiveLocation() {
 
     let receivedEvent = false;
     const handleOrientation = (ev: Event) => {
+      if (sessionId !== trackingSessionRef.current) return;
       const e = ev as DeviceOrientationEventWithWebkit;
       let heading: number | null = null;
 
@@ -84,9 +109,11 @@ export function useLiveLocation() {
 
       if (heading !== null && Number.isFinite(heading)) {
         receivedEvent = true;
-        compassActiveRef.current = true;
-        setCompassState('active');
-        applyHeadingUpdate(heading, 'compass');
+        if (!compassActiveRef.current) {
+          compassActiveRef.current = true;
+          setCompassState('active');
+        }
+        applyHeadingUpdate(heading, 'compass', sessionId);
       }
     };
 
@@ -97,7 +124,7 @@ export function useLiveLocation() {
     window.addEventListener('deviceorientation', handleOrientation, true);
 
     const checkTimer = window.setTimeout(() => {
-      if (!receivedEvent) {
+      if (!receivedEvent && sessionId === trackingSessionRef.current) {
         setCompassState('unsupported');
       }
     }, 3500);
@@ -112,7 +139,8 @@ export function useLiveLocation() {
     };
   }, [applyHeadingUpdate]);
 
-  const requestCompassPermission = useCallback(async () => {
+  const requestCompassPermission = useCallback(async (explicitSessionId?: number) => {
+    const sessionId = explicitSessionId ?? trackingSessionRef.current;
     if (typeof window === 'undefined' || !('DeviceOrientationEvent' in window)) {
       setCompassState('unsupported');
       return false;
@@ -121,20 +149,24 @@ export function useLiveLocation() {
     if (typeof DO.requestPermission === 'function') {
       try {
         const res = await DO.requestPermission();
+        if (sessionId !== trackingSessionRef.current) return false;
         if (res !== 'granted') {
           setCompassState('denied');
           return false;
         }
       } catch {
-        setCompassState('denied');
+        if (sessionId === trackingSessionRef.current) setCompassState('denied');
         return false;
       }
     }
-    attachCompassListeners();
+    if (sessionId !== trackingSessionRef.current) return false;
+    attachCompassListeners(sessionId);
     return true;
   }, [attachCompassListeners]);
 
   const stopTracking = useCallback(() => {
+    // Bump session id immediately so any in-flight GPS/compass callbacks are ignored forever
+    trackingSessionRef.current += 1;
     if (watchIdRef.current !== null && 'geolocation' in navigator) {
       navigator.geolocation.clearWatch(watchIdRef.current);
       watchIdRef.current = null;
@@ -146,6 +178,9 @@ export function useLiveLocation() {
     setPosition(null);
     setFollowMe(false);
     lastRawPosRef.current = null;
+    headingRef.current = null;
+    lastCommittedHeadingRef.current = null;
+    headingSourceRef.current = 'none';
     setIsTracking(false);
     setIsLocating(false);
     setCompassState('idle');
@@ -153,7 +188,8 @@ export function useLiveLocation() {
   }, []);
 
   const startWatch = useCallback(
-    (highAccuracy: boolean, onFirstFix?: (pos: LiveUserPosition) => void) => {
+    (highAccuracy: boolean, sessionId: number, onFirstFix?: (pos: LiveUserPosition) => void) => {
+      if (sessionId !== trackingSessionRef.current) return;
       if (!('geolocation' in navigator)) {
         setIsLocating(false);
         setErrorMsg('此瀏覽器不支援 Geolocation API，已改用網絡估算或手動點選地圖位置。');
@@ -169,10 +205,20 @@ export function useLiveLocation() {
 
       watchIdRef.current = navigator.geolocation.watchPosition(
         (geo) => {
+          if (sessionId !== trackingSessionRef.current) return;
           const lat = geo.coords.latitude;
           const lng = geo.coords.longitude;
           const acc = Math.round(geo.coords.accuracy || 50);
           const speed = typeof geo.coords.speed === 'number' && geo.coords.speed >= 0 ? geo.coords.speed : null;
+
+          // Throttle redundant noisy GPS fixes when stationary
+          const now = Date.now();
+          const movedFromLast = lastRawPosRef.current
+            ? haversineMeters(lastRawPosRef.current.lat, lastRawPosRef.current.lng, lat, lng)
+            : Infinity;
+          if (firedFirst && movedFromLast < 2.5 && now - lastPosEmitTsRef.current < 1200) {
+            return;
+          }
 
           // Compute motion heading from GPS coords.heading OR position delta if hardware compass isn't active
           if (!compassActiveRef.current) {
@@ -183,32 +229,28 @@ export function useLiveLocation() {
             ) {
               headingRef.current = smoothAngleDeg(headingRef.current, geo.coords.heading, 0.45);
               headingSourceRef.current = 'gps-motion';
-            } else if (lastRawPosRef.current) {
-              const moved = haversineMeters(
-                lastRawPosRef.current.lat,
-                lastRawPosRef.current.lng,
-                lat,
-                lng,
-              );
-              if (moved >= 5) {
-                const brg = bearingDeg(lastRawPosRef.current.lat, lastRawPosRef.current.lng, lat, lng);
-                headingRef.current = smoothAngleDeg(headingRef.current, brg, 0.5);
-                headingSourceRef.current = 'gps-motion';
-              }
+            } else if (lastRawPosRef.current && movedFromLast >= 5) {
+              const brg = bearingDeg(lastRawPosRef.current.lat, lastRawPosRef.current.lng, lat, lng);
+              headingRef.current = smoothAngleDeg(headingRef.current, brg, 0.5);
+              headingSourceRef.current = 'gps-motion';
             }
           }
 
           lastRawPosRef.current = { lat, lng };
+          lastPosEmitTsRef.current = now;
+
+          const roundedHeading = headingRef.current !== null ? Math.round(headingRef.current) % 360 : null;
+          lastCommittedHeadingRef.current = roundedHeading;
 
           const nextPos: LiveUserPosition = {
             lat,
             lng,
             accuracyMeters: acc,
             speedMps: speed,
-            headingDeg: headingRef.current !== null ? Math.round(headingRef.current) : null,
+            headingDeg: roundedHeading,
             headingSource: headingSourceRef.current,
             locationSource: classifyGeoSource(acc, highAccuracy),
-            timestamp: geo.timestamp || Date.now(),
+            timestamp: geo.timestamp || now,
           };
 
           setPosition(nextPos);
@@ -222,10 +264,11 @@ export function useLiveLocation() {
           }
         },
         (err) => {
+          if (sessionId !== trackingSessionRef.current) return;
           // If high-accuracy GPS timed out / unavailable (common indoors or on desktop), auto-fallback to Wi-Fi/Cellular network mode!
           if (highAccuracy && !fallbackAttemptedRef.current && err.code !== err.PERMISSION_DENIED) {
             fallbackAttemptedRef.current = true;
-            startWatch(false, onFirstFix);
+            startWatch(false, sessionId, onFirstFix);
             return;
           }
 
@@ -249,14 +292,16 @@ export function useLiveLocation() {
 
   const startTracking = useCallback(
     async (onFirstFix?: (pos: LiveUserPosition) => void) => {
+      trackingSessionRef.current += 1;
+      const sessionId = trackingSessionRef.current;
       setIsLocating(true);
       setErrorMsg(null);
       setFollowMe(true);
       fallbackAttemptedRef.current = false;
 
       // Must call iOS DeviceOrientation permission inside direct click handler
-      void requestCompassPermission();
-      startWatch(true, onFirstFix);
+      void requestCompassPermission(sessionId);
+      startWatch(true, sessionId, onFirstFix);
     },
     [requestCompassPermission, startWatch],
   );

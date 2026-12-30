@@ -55,6 +55,16 @@
   -webkit-overflow-scrolling: touch;
 }
 
+button {
+  touch-action: manipulation;
+}
+
+input,
+textarea {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
