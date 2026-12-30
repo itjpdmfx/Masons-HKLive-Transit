@@ -5,7 +5,7 @@ import express from 'express';
 import cors from 'cors';
 import compression from 'compression';
 import type { TransportMode } from '../shared/types.js';
-import { MTR_LINES, MTR_STATIONS } from './data/mtrData.js';
+import { MTR_LINES, MTR_STATIONS, getMtrLineGeometry } from './data/mtrData.js';
 import { transitDataService } from './services/transitDataService.js';
 import { roadTrafficService } from './services/roadTrafficService.js';
 import { routeDynamicsService } from './services/routeDynamicsService.js';
@@ -285,15 +285,10 @@ app.get('/api/eta', async (req, res) => {
   }
 });
 
-// Return full MTR network overlay for rendering all 10 MTR lines on the map
+// Return full MTR network overlay for rendering all 10 MTR lines on the map (including harbour & Tsing Ma Bridge waypoints!)
 app.get('/api/mtr/network', (_req, res) => {
   const lines = MTR_LINES.map((line) => {
-    const branchTips = new Set((line.branches ?? []).map((b) => b[b.length - 1]));
-    const mainCoords = line.stations
-      .filter((c) => !branchTips.has(c))
-      .map((c) => MTR_STATIONS[c])
-      .filter(Boolean)
-      .map((s) => [s.lat, s.lng] as [number, number]);
+    const mainCoords = getMtrLineGeometry(line.code);
     const branchCoords = (line.branches ?? []).map((b) =>
       b
         .map((c) => MTR_STATIONS[c])
@@ -310,6 +305,7 @@ app.get('/api/mtr/network', (_req, res) => {
       branches: branchCoords,
     };
   });
+  res.setHeader('Cache-Control', 'public, s-maxage=86400, stale-while-revalidate=86400');
   res.json({ lines, stations: Object.values(MTR_STATIONS) });
 });
 

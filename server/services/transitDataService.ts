@@ -730,12 +730,32 @@ class TransitDataService {
     const allStops = this.getAllStops(mode);
 
     if (!compactQ) {
-      // Featured curated starter routes & major hubs across modes when query is empty
+      // When specifically filtering MTR, show ALL 10 official Hong Kong MTR lines!
+      if (mode === 'MTR') {
+        const majorMtrStops = ['MTR:HOK', 'MTR:CEN', 'MTR:KOW', 'MTR:MOK', 'MTR:KWT', 'MTR:TSY', 'MTR:AIR', 'MTR:TUC', 'MTR:ADM', 'MTR:HUH']
+          .map((id) => allStops.find((s) => s.id === id))
+          .filter((x): x is UnifiedStop => Boolean(x));
+        return {
+          query: rawQ,
+          routes: allRoutes,
+          stops: majorMtrStops,
+          totalRoutes: allRoutes.length,
+          totalStops: allStops.length,
+        };
+      }
+
+      // Featured starter routes including ALL 10 MTR lines + popular KMB, Citybus, LRT & Ferry routes
       const featuredIds = new Set([
         'MTR:TWL',
+        'MTR:KTL',
         'MTR:ISL',
+        'MTR:TCL',
+        'MTR:AEL',
         'MTR:EAL',
         'MTR:TML',
+        'MTR:TKL',
+        'MTR:SIL',
+        'MTR:DRL',
         'KMB:1A:O:1',
         'KMB:968:O:1',
         'KMB:6:O:1',
@@ -747,8 +767,8 @@ class TransitDataService {
         'FERRY:2:outbound',
       ]);
       const featured = allRoutes.filter((r) => featuredIds.has(r.id));
-      const fallback = featured.length > 0 ? featured : allRoutes.slice(0, 16);
-      const majorStops = ['MTR:CEN', 'MTR:MOK', 'MTR:TST', 'MTR:ADM', 'MTR:HUH', 'MTR:TUM', 'FERRY:1']
+      const fallback = featured.length > 0 ? featured : allRoutes.slice(0, 20);
+      const majorStops = ['MTR:HOK', 'MTR:CEN', 'MTR:MOK', 'MTR:KWT', 'MTR:AIR', 'MTR:TUC', 'MTR:TST', 'MTR:ADM', 'MTR:HUH', 'FERRY:1']
         .map((id) => allStops.find((s) => s.id === id))
         .filter((x): x is UnifiedStop => Boolean(x));
 
@@ -761,6 +781,20 @@ class TransitDataService {
       };
     }
 
+    // Friendly MTR line color / common nickname aliases (e.g. "green line", "綠線", "機場", "airport", "tung chung")
+    const mtrAliases: Record<string, string[]> = {
+      KTL: ['green', 'greenline', '綠綫', '綠線', '绿线', '觀塘', '观塘', 'kwuntong'],
+      TWL: ['red', 'redline', '紅綫', '紅線', '红线', '荃灣', '荃湾', 'tsuenwan'],
+      ISL: ['blue', 'blueline', '藍綫', '藍線', '蓝线', '港島', '港岛', 'island'],
+      TCL: ['orange', 'orangeline', '橙綫', '橙線', '橙线', '東涌', '东涌', 'tungchung', '香港'],
+      AEL: ['airport', 'airportexpress', 'teal', '機場', '机场', '博覽館', '博览馆', '機鐵', '机铁', '香港'],
+      TKL: ['purple', 'purpleline', '紫綫', '紫線', '紫线', '將軍澳', '将军澳', 'tseungkwano'],
+      EAL: ['lightblue', '東鐵', '东铁', 'eastrain', 'eastrail'],
+      TML: ['brown', '啡綫', '屯馬', '屯马', 'tuenma'],
+      SIL: ['yellow', 'lime', '南港島', '南港岛', 'southisland'],
+      DRL: ['pink', 'disney', 'disneyland', '迪士尼'],
+    };
+
     // Score & rank routes
     const scoredRoutes: { route: UnifiedRoute; score: number }[] = [];
     for (const r of allRoutes) {
@@ -770,21 +804,26 @@ class TransitDataService {
       const descNorm = normalizeSearchText(`${r.description ?? ''} ${r.operator}`);
 
       let score = 0;
+      if (r.mode === 'MTR') {
+        const aliases = mtrAliases[r.route] ?? [];
+        if (aliases.some((a) => compactQ.includes(compactSearchText(a)) || compactSearchText(a).includes(compactQ))) {
+          score = 880;
+        }
+      }
       if (routeCompact === compactQ) {
         score = 1000;
         if (r.serviceType === '1' || !r.serviceType) score += 20;
         if (r.bound === 'O' || r.bound === '1' || r.bound === 'BOTH' || r.bound === 'outbound') score += 5;
       } else if (routeCompact.startsWith(compactQ)) {
-        score = 700 - Math.min(routeCompact.length - compactQ.length, 10) * 15;
+        score = Math.max(score, 700 - Math.min(routeCompact.length - compactQ.length, 10) * 15);
       } else if (routeCompact.includes(compactQ)) {
-        score = 450;
+        score = Math.max(score, 450);
       } else if (destNorm.includes(normQ) || origNorm.includes(normQ) || descNorm.includes(normQ)) {
-        score = 320;
-        if (r.mode === 'MTR') score += 80;
+        score = Math.max(score, r.mode === 'MTR' ? 420 : 320);
       } else {
         const combinedCompact = compactSearchText(`${r.route}${r.origTc}${r.destTc}${r.description ?? ''}`);
         if (combinedCompact.includes(compactQ)) {
-          score = 220;
+          score = Math.max(score, 220);
         }
       }
 

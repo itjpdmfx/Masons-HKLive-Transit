@@ -308,7 +308,7 @@ export function TransitMap3D({
       addSourceSafe('walk-route-line');
       addSourceSafe('walk-3d-ribbon');
 
-      // MTR Network Background Overlay
+      // MTR Network Background Overlay (with parallel track line-offset so Green KTL, Red TWL, Teal AEL & Orange TCL never hide each other!)
       if (!map.getLayer('mtr-net-lines-layer')) {
         map.addLayer({
           id: 'mtr-net-lines-layer',
@@ -319,6 +319,7 @@ export function TransitMap3D({
             'line-color': ['get', 'color'],
             'line-width': ['get', 'width'],
             'line-opacity': ['get', 'opacity'],
+            'line-offset': ['coalesce', ['get', 'offset'], 0],
           },
         });
       }
@@ -621,13 +622,29 @@ export function TransitMap3D({
       return;
     }
 
+    // Parallel track offsets so shared corridors (AEL Teal vs TCL Orange, KTL Green vs TWL Red, TKL Purple vs ISL Blue) are ALL clearly visible!
+    const lineOffsets: Record<string, number> = {
+      AEL: 4,
+      TCL: -4,
+      KTL: 3.5,
+      TWL: -3.5,
+      TKL: 3,
+      ISL: -2.5,
+    };
+
     const dimmed = Boolean(routeDetail);
     const lineFeatures: GeoJSON.Feature[] = [];
     for (const line of mtrNetwork.lines) {
+      const offset = lineOffsets[line.code] ?? 0;
       if (line.coordinates.length >= 2) {
         lineFeatures.push({
           type: 'Feature',
-          properties: { color: line.color, width: dimmed ? 2.5 : 4, opacity: dimmed ? 0.25 : 0.78 },
+          properties: {
+            color: line.color,
+            width: dimmed ? 2.8 : 4.5,
+            opacity: dimmed ? 0.3 : 0.88,
+            offset,
+          },
           geometry: { type: 'LineString', coordinates: line.coordinates.map(([lat, lng]) => [lng, lat]) },
         });
       }
@@ -635,7 +652,12 @@ export function TransitMap3D({
         if (br.length >= 2) {
           lineFeatures.push({
             type: 'Feature',
-            properties: { color: line.color, width: dimmed ? 2.5 : 4, opacity: dimmed ? 0.25 : 0.78 },
+            properties: {
+              color: line.color,
+              width: dimmed ? 2.8 : 4.5,
+              opacity: dimmed ? 0.3 : 0.88,
+              offset,
+            },
             geometry: { type: 'LineString', coordinates: br.map(([lat, lng]) => [lng, lat]) },
           });
         }
@@ -1149,9 +1171,12 @@ export function TransitMap3D({
         aria-label="Hong Kong 3D Outline Interactive Transit Map"
       />
 
-      {/* MOBILE 1-HANDED ZOOM +/- BUTTONS (complements 2-finger pinch zoom) */}
+      {/* MOBILE 1-HANDED ZOOM +/- BUTTONS (respects iPhone Dynamic Island & Notch safe-area-inset-top!) */}
       {!isDesktop && (
-        <div className="fixed left-3 top-[54px] z-[855] flex flex-col rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg border border-slate-200/80 dark:border-slate-700 overflow-hidden">
+        <div
+          style={{ top: 'var(--mobile-subbar-top)' }}
+          className="fixed left-3 z-[855] flex flex-col rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg border border-slate-200/80 dark:border-slate-700 overflow-hidden"
+        >
           <button
             type="button"
             onClick={() => mapRef.current?.zoomIn({ duration: 220 })}
@@ -1173,10 +1198,11 @@ export function TransitMap3D({
 
       {/* FLOATING 3D IMMERSIVE CONTROLS & ROUTE FLY-THROUGH BAR */}
       <div
+        style={!isDesktop ? { top: 'var(--mobile-subbar-top)' } : undefined}
         className={`fixed z-[855] flex items-center gap-1.5 flex-wrap pointer-events-none ${
           isDesktop
             ? 'top-[60px] right-4 justify-end max-w-[540px]'
-            : 'top-[54px] right-3 flex-col items-end'
+            : 'right-3 flex-col items-end'
         }`}
       >
         <div className="pointer-events-auto flex items-center gap-1 px-2 py-1.5 rounded-xl bg-slate-900/92 text-white backdrop-blur-xl shadow-xl border border-sky-400/35">

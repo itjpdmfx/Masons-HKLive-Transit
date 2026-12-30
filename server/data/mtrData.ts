@@ -308,6 +308,39 @@ export function getMtrUnifiedStops(): UnifiedStop[] {
   }));
 }
 
+// Realistic intermediate rail corridor waypoints (harbour crossings & Tsing Ma Bridge) for smooth MTR track alignment
+const MTR_SEGMENT_WAYPOINTS: Record<string, [number, number][]> = {
+  'HOK-KOW': [
+    [22.2905, 114.1565],
+    [22.2980, 114.1585],
+  ],
+  'KOW-TSY': [
+    [22.3170, 114.1565],
+    [22.3340, 114.1420],
+    [22.3475, 114.1225],
+  ],
+  'TSY-AIR': [
+    [22.3530, 114.0850], // Tsing Ma Bridge East
+    [22.3488, 114.0630], // Ma Wan
+    [22.3418, 114.0470], // Kap Shui Mun Bridge
+    [22.3325, 114.0285], // Sunny Bay corridor
+    [22.3160, 113.9950], // North Lantau Highway
+    [22.3035, 113.9620], // Siu Ho Wan / Airport Bridge approach
+  ],
+  'TSY-SUN': [
+    [22.3522, 114.0850],
+    [22.3480, 114.0630],
+    [22.3410, 114.0470],
+  ],
+  'SUN-TUC': [
+    [22.3150, 113.9950],
+    [22.2990, 113.9640],
+  ],
+  'ADM-TST': [[22.2882, 114.1690]],
+  'QUB-YAT': [[22.2925, 114.2245]],
+  'EXC-HUH': [[22.2920, 114.1795]],
+};
+
 export function getMtrLineGeometry(lineCode: string): [number, number][] {
   const line = MTR_LINE_MAP.get(lineCode);
   if (!line) return [];
@@ -315,9 +348,16 @@ export function getMtrLineGeometry(lineCode: string): [number, number][] {
   const branchTips = new Set((line.branches ?? []).map((b) => b[b.length - 1]));
   const mainCodes = line.stations.filter((c) => !branchTips.has(c));
   const coords: [number, number][] = [];
-  for (const code of mainCodes) {
+  for (let i = 0; i < mainCodes.length; i++) {
+    const code = mainCodes[i];
     const st = MTR_STATIONS[code];
-    if (st) coords.push([st.lat, st.lng]);
+    if (!st) continue;
+    if (i > 0) {
+      const prevCode = mainCodes[i - 1];
+      const wp = MTR_SEGMENT_WAYPOINTS[`${prevCode}-${code}`];
+      if (wp) coords.push(...wp);
+    }
+    coords.push([st.lat, st.lng]);
   }
   return coords;
 }

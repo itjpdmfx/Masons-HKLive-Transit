@@ -80,14 +80,20 @@ interface SearchAndRoutePanelProps {
 const MODE_OPTIONS: (TransportMode | 'ALL')[] = ['ALL', 'KMB', 'CTB', 'MTR', 'LRT', 'GMB', 'FERRY'];
 
 const QUICK_CHIPS: { label: string; routeId: string; color: string }[] = [
+  { label: '觀塘綫 KTL', routeId: 'MTR:KTL', color: '#00A040' },
+  { label: '荃灣綫 TWL', routeId: 'MTR:TWL', color: '#E2231A' },
+  { label: '港島綫 ISL', routeId: 'MTR:ISL', color: '#0071CE' },
+  { label: '機場快綫 AEL', routeId: 'MTR:AEL', color: '#00888A' },
+  { label: '東涌綫 TCL', routeId: 'MTR:TCL', color: '#F7943E' },
+  { label: '東鐵綫 EAL', routeId: 'MTR:EAL', color: '#53B7E8' },
+  { label: '屯馬綫 TML', routeId: 'MTR:TML', color: '#9A3B26' },
+  { label: '將軍澳綫 TKL', routeId: 'MTR:TKL', color: '#7D499D' },
+  { label: '南港島綫 SIL', routeId: 'MTR:SIL', color: '#B5BD00' },
+  { label: '迪士尼綫 DRL', routeId: 'MTR:DRL', color: '#F173AC' },
   { label: '九巴 1A', routeId: 'KMB:1A:O:1', color: '#E31E24' },
   { label: '九巴 968', routeId: 'KMB:968:O:1', color: '#E31E24' },
   { label: '城巴 A21', routeId: 'CTB:A21:O', color: '#D97706' },
   { label: '城巴 720', routeId: 'CTB:720:O', color: '#D97706' },
-  { label: '荃灣綫 TWL', routeId: 'MTR:TWL', color: '#E2231A' },
-  { label: '港島綫 ISL', routeId: 'MTR:ISL', color: '#0071CE' },
-  { label: '東鐵綫 EAL', routeId: 'MTR:EAL', color: '#0284C7' },
-  { label: '屯馬綫 TML', routeId: 'MTR:TML', color: '#9A3B26' },
   { label: '輕鐵 505', routeId: 'LRT:505:1', color: '#CA8A04' },
   { label: '中環↔榕樹灣', routeId: 'FERRY:2:outbound', color: '#0284C7' },
 ];
@@ -978,21 +984,21 @@ export function SearchAndRoutePanel({
           </div>
         )}
 
-        {/* Quick 1-Tap Popular Route Chips when search is empty */}
+        {/* Quick 1-Tap Popular Route Chips when search is empty (filtered by active mode!) */}
         {!query.trim() && !nearbyStops && (
           <div>
             <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-2">
-              {t.quickPick}
+              {modeFilter === 'MTR' ? '全部 10 條港鐵路線' : t.quickPick}
             </div>
             <div className="flex flex-wrap gap-1.5">
-              {QUICK_CHIPS.map((c) => (
+              {QUICK_CHIPS.filter((c) => modeFilter === 'ALL' || c.routeId.startsWith(`${modeFilter}:`)).map((c) => (
                 <button
                   key={c.routeId}
                   type="button"
                   onClick={() => onSelectRouteById(c.routeId)}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600 text-xs font-bold text-slate-800 dark:text-slate-100 shadow-xs transition cursor-pointer"
                 >
-                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: c.color }} />
+                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: c.color }} />
                   <span>{c.label}</span>
                 </button>
               ))}

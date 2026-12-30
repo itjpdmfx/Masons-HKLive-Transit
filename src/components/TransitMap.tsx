@@ -240,13 +240,26 @@ export function TransitMap({
 
     if (!showMtrNetwork || !mtrNetwork) return;
 
+    // Slight lat/lng parallel visual offset in 2D Leaflet so AEL Teal, TCL Orange, KTL Green & TWL Red never completely overlap each other
+    const offset2D: Record<string, [number, number]> = {
+      AEL: [0.00055, 0.00055],
+      TCL: [-0.00055, -0.00055],
+      KTL: [0.00035, 0.00045],
+      TWL: [-0.00035, -0.00045],
+    };
+    const shiftCoords = (coords: [number, number][], code: string): [number, number][] => {
+      const off = offset2D[code];
+      if (!off) return coords;
+      return coords.map(([lat, lng]) => [lat + off[0], lng + off[1]]);
+    };
+
     const dimmed = Boolean(routeDetail);
-    const lineOpacity = dimmed ? 0.25 : 0.72;
-    const lineWeight = dimmed ? 3 : 4;
+    const lineOpacity = dimmed ? 0.28 : 0.85;
+    const lineWeight = dimmed ? 3 : 4.5;
 
     for (const line of mtrNetwork.lines) {
       if (line.coordinates.length >= 2) {
-        L.polyline(line.coordinates, {
+        L.polyline(shiftCoords(line.coordinates, line.code), {
           color: line.color,
           weight: lineWeight,
           opacity: lineOpacity,
@@ -256,7 +269,7 @@ export function TransitMap({
       }
       for (const br of line.branches) {
         if (br.length >= 2) {
-          L.polyline(br, {
+          L.polyline(shiftCoords(br, line.code), {
             color: line.color,
             weight: lineWeight,
             opacity: lineOpacity,
@@ -896,7 +909,10 @@ export function TransitMap({
         aria-label="Hong Kong Real-Time Transit Map"
       />
       {!isDesktop && (
-        <div className="fixed left-3 top-[54px] z-[855] flex flex-col rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg border border-slate-200/80 dark:border-slate-700 overflow-hidden">
+        <div
+          style={{ top: 'var(--mobile-subbar-top)' }}
+          className="fixed left-3 z-[855] flex flex-col rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg border border-slate-200/80 dark:border-slate-700 overflow-hidden"
+        >
           <button
             type="button"
             onClick={() => mapRef.current?.zoomIn()}

@@ -158,10 +158,11 @@ export function LiveWalkGuideCard({
 
   return (
     <div
+      style={!isDesktop ? { top: 'var(--mobile-hud-top)' } : undefined}
       className={`fixed z-[860] pointer-events-auto ${
         isDesktop
           ? 'bottom-5 left-[442px] w-[390px] max-w-[calc(100vw-470px)]'
-          : 'top-[54px] left-3 right-3'
+          : 'left-3 right-3'
       }`}
     >
       <div className="rounded-2xl bg-slate-900/95 text-white backdrop-blur-xl shadow-2xl border border-sky-400/30 overflow-hidden">

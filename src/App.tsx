@@ -788,10 +788,10 @@ export default function App() {
 
       {/* TOP-RIGHT FLOATING ACTION & LAYER BAR (DESKTOP + MOBILE) */}
       <div
-        className={`fixed z-[850] flex items-center gap-1.5 pointer-events-none ${
+        className={`fixed z-[875] flex items-center gap-1.5 pointer-events-none ${
           isDesktop
             ? 'top-4 right-4'
-            : 'top-0 left-0 right-0 px-3 pt-safe pb-2 bg-gradient-to-b from-slate-950/60 via-slate-950/25 to-transparent justify-between'
+            : 'top-0 left-0 right-0 px-3 pt-safe pb-2 bg-gradient-to-b from-slate-950/70 via-slate-950/30 to-transparent justify-between'
         }`}
       >
         {!isDesktop && (
