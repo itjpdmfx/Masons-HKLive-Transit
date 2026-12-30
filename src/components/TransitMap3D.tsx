@@ -467,9 +467,9 @@ export function TransitMap3D({
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: 'https://tiles.openfreemap.org/styles/positron',
-      center: [114.172, 22.308],
-      zoom: 14.2,
-      pitch: 62,
+      center: [114.1694, 22.302],
+      zoom: 14.6,
+      pitch: 64,
       bearing: -18,
       maxPitch: 75,
       minZoom: 10,
@@ -761,16 +761,16 @@ export function TransitMap3D({
           },
         });
 
-        const poly = polylineToRibbonPolygon(seg.coordinates, inJourney ? 6.2 : 4.6);
+        const poly = polylineToRibbonPolygon(seg.coordinates, inJourney ? 18 : 13);
         if (poly) {
           ribbonFeatures.push({
             type: 'Feature',
             properties: {
               color: segColor,
-              base: inJourney ? 4.0 : 2.5,
-              height: inJourney ? 10.5 : 7.0,
+              base: inJourney ? 10 : 6,
+              height: inJourney ? 40 : 26,
             },
-            geometry: { type: 'Polygon', coordinates: poly },
+            geometry: { type: 'MultiPolygon', coordinates: poly },
           });
         }
       });
@@ -783,12 +783,12 @@ export function TransitMap3D({
           coordinates: geometry.map(([lat, lng]) => [lng, lat]),
         },
       });
-      const poly = polylineToRibbonPolygon(geometry, 5.0);
+      const poly = polylineToRibbonPolygon(geometry, 14);
       if (poly) {
         ribbonFeatures.push({
           type: 'Feature',
-          properties: { color: routeColor, base: 2.5, height: 7.5 },
-          geometry: { type: 'Polygon', coordinates: poly },
+          properties: { color: routeColor, base: 6, height: 26 },
+          geometry: { type: 'MultiPolygon', coordinates: poly },
         });
       }
     }
@@ -799,8 +799,8 @@ export function TransitMap3D({
       const isDest = destinationStop?.stopId === st.stopId && destinationStop?.mode === st.mode;
       const isTerminal = idx === 0 || idx === stops.length - 1;
       const color = isSel ? '#0ea5e9' : isDest ? '#8b5cf6' : isTerminal ? '#10b981' : routeColor;
-      const height = isSel || isDest ? 44 : isTerminal ? 30 : 18;
-      const radius = isSel || isDest ? 6.5 : isTerminal ? 5.2 : 3.8;
+      const height = isSel || isDest ? 120 : isTerminal ? 85 : 52;
+      const radius = isSel || isDest ? 18 : isTerminal ? 14 : 10;
       return {
         type: 'Feature',
         properties: { color, height },
@@ -991,12 +991,12 @@ export function TransitMap3D({
       ],
     });
 
-    const ribbonPoly = polylineToRibbonPolygon(walkRoute.coordinates, 2.8);
+    const ribbonPoly = polylineToRibbonPolygon(walkRoute.coordinates, 7);
     ribbonSrc.setData(
       ribbonPoly
         ? {
             type: 'FeatureCollection',
-            features: [{ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: ribbonPoly } }],
+            features: [{ type: 'Feature', properties: {}, geometry: { type: 'MultiPolygon', coordinates: ribbonPoly } }],
           }
         : EMPTY_FC,
     );

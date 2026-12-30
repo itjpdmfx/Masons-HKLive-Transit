@@ -42,6 +42,7 @@ app.get('/api/search', async (req, res) => {
     const mode = (String(req.query.mode ?? 'ALL').toUpperCase() || 'ALL') as TransportMode | 'ALL';
     const limit = Math.min(Math.max(Number(req.query.limit) || 30, 5), 60);
     const result = await transitDataService.search(q, mode, limit);
+    res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
     res.json(result);
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
@@ -238,6 +239,7 @@ app.get('/api/route-detail', async (req, res) => {
       return;
     }
     const detail = await transitDataService.getRouteDetail(id);
+    res.setHeader('Cache-Control', 'public, s-maxage=1800, stale-while-revalidate=86400');
     res.json(detail);
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
@@ -252,6 +254,7 @@ app.get('/api/route-live', async (req, res) => {
       return;
     }
     const dynamics = await routeDynamicsService.getRouteDynamics(id);
+    res.setHeader('Cache-Control', 'public, s-maxage=15, stale-while-revalidate=30');
     res.json(dynamics);
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
@@ -313,6 +316,7 @@ app.get('/api/mtr/network', (_req, res) => {
 app.get('/api/traffic/live', async (_req, res) => {
   try {
     const summary = await roadTrafficService.getTrafficSummary();
+    res.setHeader('Cache-Control', 'public, s-maxage=30, stale-while-revalidate=60');
     res.json(summary);
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
@@ -322,6 +326,7 @@ app.get('/api/traffic/live', async (_req, res) => {
 app.get('/api/traffic/cameras', async (_req, res) => {
   try {
     const cameras = await roadTrafficService.getSpeedCameras();
+    res.setHeader('Cache-Control', 'public, s-maxage=86400, stale-while-revalidate=86400');
     res.json({ count: cameras.length, cameras });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });

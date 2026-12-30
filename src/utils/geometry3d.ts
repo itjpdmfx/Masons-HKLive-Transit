@@ -7,16 +7,16 @@ function metersPerDegLng(lat: number): number {
 }
 
 /**
- * Converts a [lat, lng][] polyline into a clean GeoJSON Polygon ribbon of width `halfWidthMeters * 2`
- * so MapLibre GL can extrude it into a genuine floating 3D route tube/ribbon above the streets!
+ * Converts a [lat, lng][] polyline into a clean GeoJSON MultiPolygon of non-self-intersecting quad segments
+ * of width `halfWidthMeters * 2` so MapLibre GL ALWAYS renders a solid, crisp floating 3D route ribbon
+ * even on sharp Hong Kong hairpin turns and roundabouts!
  */
 export function polylineToRibbonPolygon(
   coords: [number, number][],
-  halfWidthMeters = 4.2,
-): [number, number][][] | null {
+  halfWidthMeters = 12,
+): [number, number][][][] | null {
   if (coords.length < 2) return null;
 
-  // Deduplicate identical consecutive vertices
   const pts: [number, number][] = [coords[0]];
   for (let i = 1; i < coords.length; i++) {
     const prev = pts[pts.length - 1];
@@ -26,33 +26,38 @@ export function polylineToRibbonPolygon(
   }
   if (pts.length < 2) return null;
 
-  const leftSide: [number, number][] = [];
-  const rightSide: [number, number][] = [];
+  const quads: [number, number][][][] = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [lat1, lng1] = pts[i];
+    const [lat2, lng2] = pts[i + 1];
+    const mLng = metersPerDegLng((lat1 + lat2) / 2);
 
-  for (let i = 0; i < pts.length; i++) {
-    const [lat, lng] = pts[i];
-    const mLng = metersPerDegLng(lat);
+    const dx = (lng2 - lng1) * mLng;
+    const dy = (lat2 - lat1) * METERS_PER_DEG_LAT;
+    const len = Math.hypot(dx, dy);
+    if (len < 0.5) continue;
 
-    const prev = pts[Math.max(0, i - 1)];
-    const next = pts[Math.min(pts.length - 1, i + 1)];
-
-    const dx = (next[1] - prev[1]) * mLng;
-    const dy = (next[0] - prev[0]) * METERS_PER_DEG_LAT;
-    const len = Math.hypot(dx, dy) || 1;
-
-    // Unit perpendicular normal
+    // Unit perpendicular normal & slight overlap cap for seamless corners
     const nx = -dy / len;
     const ny = dx / len;
+    const tx = dx / len;
+    const ty = dy / len;
+    const cap = Math.min(halfWidthMeters * 0.45, len * 0.25);
 
-    const dLng = (nx * halfWidthMeters) / mLng;
-    const dLat = (ny * halfWidthMeters) / METERS_PER_DEG_LAT;
+    const dLngN = (nx * halfWidthMeters) / mLng;
+    const dLatN = (ny * halfWidthMeters) / METERS_PER_DEG_LAT;
+    const dLngT = (tx * cap) / mLng;
+    const dLatT = (ty * cap) / METERS_PER_DEG_LAT;
 
-    leftSide.push([lng + dLng, lat + dLat]);
-    rightSide.push([lng - dLng, lat - dLat]);
+    const p1L: [number, number] = [lng1 - dLngT + dLngN, lat1 - dLatT + dLatN];
+    const p2L: [number, number] = [lng2 + dLngT + dLngN, lat2 + dLatT + dLatN];
+    const p2R: [number, number] = [lng2 + dLngT - dLngN, lat2 + dLatT - dLatN];
+    const p1R: [number, number] = [lng1 - dLngT - dLngN, lat1 - dLatT - dLatN];
+
+    quads.push([[p1L, p2L, p2R, p1R, p1L]]);
   }
 
-  const ring: [number, number][] = [...leftSide, ...rightSide.reverse(), leftSide[0]];
-  return [ring];
+  return quads.length > 0 ? quads : null;
 }
 
 /**

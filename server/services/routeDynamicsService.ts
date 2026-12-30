@@ -180,23 +180,29 @@ class RouteDynamicsService {
       return cached.data;
     }
 
-    const detail = await transitDataService.getRouteDetail(routeIdKey);
-    const data = await this.computeDynamics(detail);
+    const mode = routeIdKey.split(':')[0];
+    const isRoadMode = mode === 'KMB' || mode === 'CTB' || mode === 'GMB';
+
+    // Fetch route detail AND live HKTD road detectors in parallel to eliminate serverless waterfall latency!
+    const [detail, trafficSummary] = await Promise.all([
+      transitDataService.getRouteDetail(routeIdKey),
+      isRoadMode ? roadTrafficService.getTrafficSummary().catch(() => null) : Promise.resolve(null),
+    ]);
+
+    const data = await this.computeDynamics(detail, trafficSummary?.detectors ?? []);
     this.cache.set(routeIdKey, { ts: Date.now(), data });
     return data;
   }
 
-  private async computeDynamics(detail: RouteDetailResponse): Promise<RouteLiveDynamicsResponse> {
+  private async computeDynamics(
+    detail: RouteDetailResponse,
+    detectors: TrafficDetectorPoint[],
+  ): Promise<RouteLiveDynamicsResponse> {
     const { route, stops, geometry } = detail;
     const isRoadMode = route.mode === 'KMB' || route.mode === 'CTB' || route.mode === 'GMB';
     const isRailMode = route.mode === 'MTR' || route.mode === 'LRT';
 
-    // 1. Fetch live HKTD road detectors (cached 55s in memory) for road modes
-    const detectors = isRoadMode
-      ? (await roadTrafficService.getTrafficSummary().catch(() => null))?.detectors ?? []
-      : [];
-
-    // 2. Build stop-to-stop geometry segments & dynamic travel times
+    // Build stop-to-stop geometry segments & dynamic travel times
     const fullGeom: [number, number][] =
       geometry.length >= 2 ? geometry : stops.map((s) => [s.lat, s.lng]);
     const stopGeomIndices = mapStopsToGeometryIndices(fullGeom, stops);
@@ -204,8 +210,8 @@ class RouteDynamicsService {
     const segments: RouteSegmentTraffic[] = [];
     let detectorCoverageCount = 0;
 
-    // 3. Simultaneously probe live ETAs at up to 8 evenly spaced stops along the route
-    const maxProbes = route.mode === 'MTR' ? 8 : route.mode === 'FERRY' ? 1 : 7;
+    // Simultaneously probe live ETAs at up to 6 evenly spaced stops along the route
+    const maxProbes = route.mode === 'MTR' ? 7 : route.mode === 'FERRY' ? 1 : 6;
     const probeIndices = selectProbeStopIndices(stops.length, maxProbes);
 
     const probeResults = await Promise.all(

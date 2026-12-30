@@ -303,7 +303,17 @@ class TransitDataService {
   }
 
   public async ensureInitialized(): Promise<void> {
-    if (this.initialized) return;
+    if (this.initialized) {
+      // Self-heal any catalog that transiently failed during a cold start
+      const retries: Promise<void>[] = [];
+      if (this.kmbRoutes.length === 0) retries.push(this.loadKmbCatalog());
+      if (this.ctbRoutes.length === 0) retries.push(this.loadCtbCatalog());
+      if (this.gmbRouteCodes.length === 0) retries.push(this.loadGmbRegionalCatalog());
+      if (retries.length > 0) {
+        await Promise.allSettled(retries);
+      }
+      return;
+    }
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = (async () => {
@@ -314,6 +324,7 @@ class TransitDataService {
         this.loadGmbRegionalCatalog(),
       ]);
       this.initialized = true;
+      this.initPromise = null;
       // Background non-blocking hydration (skip heavy 20MB GeoJSON download on ephemeral Vercel serverless cold starts)
       void this.loadKmbRouteStopIndexBackground();
       if (!IS_VERCEL) {
@@ -919,7 +930,7 @@ class TransitDataService {
         const res = await fetchJson<{
           code: string;
           routes?: { geometry?: { coordinates: [number, number][] } }[];
-        }>(url, 5500);
+        }>(url, 3200);
         const geo = res.routes?.[0]?.geometry?.coordinates;
         if (!geo?.length) throw new Error('Empty OSRM geometry');
         const latLngs: [number, number][] = geo.map(([lng, lat]) => [lat, lng]);

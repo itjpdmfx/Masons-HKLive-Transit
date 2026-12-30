@@ -118,7 +118,7 @@ export default function App() {
   const [mtrNetwork, setMtrNetwork] = useState<MtrNetworkOverlay | null>(null);
   const [showMtrNetwork, setShowMtrNetwork] = useState(true);
   const [traffic, setTraffic] = useState<TrafficSummaryResponse | null>(null);
-  const [showTrafficLayer, setShowTrafficLayer] = useState(false);
+  const [showTrafficLayer, setShowTrafficLayer] = useState(true);
   const [isLoadingTraffic, setIsLoadingTraffic] = useState(false);
   const [speedCameras, setSpeedCameras] = useState<SpeedCamera[]>([]);
   const [showCameraLayer, setShowCameraLayer] = useState(false);
@@ -169,8 +169,9 @@ export default function App() {
     };
     window.addEventListener('beforeinstallprompt', onBeforeInstall);
 
-    // Load MTR network overlay, health, and saved alerts
+    // Load MTR network overlay, live road traffic, health, and saved alerts immediately on boot
     void api.getMtrNetwork().then(setMtrNetwork).catch(() => undefined);
+    void api.getLiveTraffic().then(setTraffic).catch(() => undefined);
     void api
       .getHealth()
       .then((h) => {
@@ -324,7 +325,7 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, [selectedStop, routeDetail, fetchCurrentEta, fetchRouteDynamics]);
 
-  // Select a route by ID
+  // Select a route by ID (fire route-detail AND route-live IN PARALLEL so dynamic corridor traffic loads immediately!)
   const handleSelectRouteById = useCallback(
     async (routeId: string, preferredStopId?: string) => {
       setIsLoadingRoute(true);
@@ -332,6 +333,10 @@ export default function App() {
       setRouteDynamics(null);
       setDestinationStop(null);
       if (!isDesktop) setSheetSnap('half');
+
+      // Kick off live dynamic corridor traffic immediately in parallel with route detail
+      void fetchRouteDynamics(routeId);
+
       try {
         const detail = await api.getRouteDetail(routeId);
         setRouteDetail(detail);
@@ -340,7 +345,10 @@ export default function App() {
             ? detail.stops.find((s) => s.stopId === preferredStopId)
             : detail.stops[0]) ?? detail.stops[0] ?? null;
         setSelectedStop(targetStop);
-        void fetchRouteDynamics(detail.route.id);
+        // If route-detail normalized a GMB short ID (e.g. GMB:KLN:16 -> GMB:KLN:16:2004629:1), refresh dynamics with canonical ID
+        if (detail.route.id !== routeId) {
+          void fetchRouteDynamics(detail.route.id);
+        }
         if (targetStop) {
           void fetchCurrentEta(targetStop, detail);
         }
