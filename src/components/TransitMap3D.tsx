@@ -1,9 +1,102 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
-import { Box, Compass, Minus, Pause, Play, Plus, RotateCw, Layers } from 'lucide-react';
+import { Box, Compass, Loader2, Minus, Pause, Play, Plus, RotateCw, Layers } from 'lucide-react';
 
 // Serve MapLibre v6 ESM worker from /maplibre-gl-worker.js with guaranteed JS MIME type
 maplibregl.setWorkerUrl('/maplibre-gl-worker.js');
+
+const POSITRON_STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
+
+// Kick off Positron style JSON fetch immediately when the 3D chunk loads so it resolves in parallel with React mount
+let cachedPositronStylePromise: Promise<maplibregl.StyleSpecification> | null =
+  typeof window !== 'undefined'
+    ? fetch(POSITRON_STYLE_URL)
+        .then((r) => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.json() as Promise<maplibregl.StyleSpecification>;
+        })
+        .catch((err) => {
+          cachedPositronStylePromise = null;
+          throw err;
+        })
+    : null;
+
+function fetchRawPositronStyle(): Promise<maplibregl.StyleSpecification> {
+  if (!cachedPositronStylePromise) {
+    cachedPositronStylePromise = fetch(POSITRON_STYLE_URL)
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json() as Promise<maplibregl.StyleSpecification>;
+      })
+      .catch((err) => {
+        cachedPositronStylePromise = null;
+        throw err;
+      });
+  }
+  return cachedPositronStylePromise;
+}
+
+/**
+ * Pre-transforms OpenFreeMap Positron JSON into our Dark/Light theme BEFORE passing to MapLibre,
+ * avoiding a white map flash AND eliminating 70+ synchronous setPaintProperty shader recompilations on mobile!
+ */
+function buildThemedBaseStyle(
+  raw: maplibregl.StyleSpecification,
+  isDark: boolean,
+): maplibregl.StyleSpecification {
+  const cloned = JSON.parse(JSON.stringify(raw)) as maplibregl.StyleSpecification;
+  for (const layer of cloned.layers ?? []) {
+    if (
+      layer.id === 'highway-shield-non-us' ||
+      layer.id === 'highway-shield-us-interstate' ||
+      layer.id === 'road_shield_us'
+    ) {
+      layer.layout = { ...(layer.layout ?? {}), visibility: 'none' } as typeof layer.layout;
+      continue;
+    }
+
+    if (layer.id === 'building' && layer.type === 'fill') {
+      layer.paint = { ...(layer.paint ?? {}), 'fill-opacity': isDark ? 0.03 : 0.04 };
+      continue;
+    }
+
+    if (!isDark) continue;
+
+    if (layer.id === 'background' && layer.type === 'background') {
+      layer.paint = { ...(layer.paint ?? {}), 'background-color': '#080e1a' };
+    } else if (layer.id.includes('water') && layer.type === 'fill') {
+      layer.paint = { ...(layer.paint ?? {}), 'fill-color': '#0b1b33' };
+    } else if (
+      (layer.id.includes('landuse') || layer.id.includes('landcover') || layer.id.includes('park')) &&
+      layer.type === 'fill'
+    ) {
+      layer.paint = { ...(layer.paint ?? {}), 'fill-color': '#0d1726' };
+    } else if (
+      layer.type === 'line' &&
+      (layer.id.includes('road') ||
+        layer.id.includes('highway') ||
+        layer.id.includes('bridge') ||
+        layer.id.includes('tunnel') ||
+        layer.id.includes('rail'))
+    ) {
+      const lineColor = layer.id.includes('tunnel')
+        ? '#334155'
+        : layer.id.includes('rail')
+          ? layer.id.includes('dash')
+            ? '#334155'
+            : '#1e293b'
+          : '#1e293b';
+      layer.paint = { ...(layer.paint ?? {}), 'line-color': lineColor };
+    } else if (layer.type === 'symbol' && !layer.id.includes('shield')) {
+      layer.paint = {
+        ...(layer.paint ?? {}),
+        'text-color': '#cbd5e1',
+        'text-halo-color': '#080e1a',
+      };
+    }
+  }
+  return cloned;
+}
 import type {
   EtaItem,
   Language,
@@ -184,10 +277,13 @@ export function TransitMap3D({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const [styleLoaded, setStyleLoaded] = useState(false);
+  const [tilesReady, setTilesReady] = useState(false);
 
-  // 3D Immersive UI controls
+  // 3D Immersive UI controls (mobile starts at 54° pitch to avoid >60° horizon tile explosion!)
   const [buildingStyle, setBuildingStyle] = useState<BuildingStyleMode>('outline');
-  const [pitchPreset, setPitchPreset] = useState<62 | 45 | 0>(62);
+  const [pitchPreset, setPitchPreset] = useState<62 | 54 | 45 | 0>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 1024 ? 54 : 62,
+  );
   const [isTouring, setIsTouring] = useState(false);
   const [tourProgress, setTourProgress] = useState(0); // 0..1
   const [tourSpeed, setTourSpeed] = useState<1 | 2>(1);
@@ -213,15 +309,20 @@ export function TransitMap3D({
   onSelectMtrRef.current = onSelectMtrStation;
   const langRef = useRef(lang);
   langRef.current = lang;
+  const darkModeRef = useRef(darkMode);
+  darkModeRef.current = darkMode;
+  const buildingStyleRef = useRef(buildingStyle);
+  buildingStyleRef.current = buildingStyle;
 
   // Apply architectural 3D outline buildings + custom vector data layers after style loads
   const setupCustomLayers = useCallback(
-    (map: maplibregl.Map, isDark: boolean, bStyle: BuildingStyleMode) => {
+    (map: maplibregl.Map, isDark: boolean, bStyle: BuildingStyleMode, preThemed = false) => {
       const style = map.getStyle();
       if (!style) return;
+      const isMobile = typeof window !== 'undefined' && window.innerWidth < 1024;
 
-      // Restyle basemap colors smoothly for dark mode (since OpenFreeMap positron is light)
-      if (isDark) {
+      // Fallback runtime restyle only if raw style URL fallback was used instead of preThemed JSON
+      if (!preThemed && isDark) {
         for (const layer of style.layers ?? []) {
           if (layer.id === 'background' && layer.type === 'background') {
             map.setPaintProperty(layer.id, 'background-color', '#080e1a');
@@ -407,25 +508,31 @@ export function TransitMap3D({
             type: 'line',
             source: 'openmaptiles',
             'source-layer': 'building',
-            minzoom: 13,
+            minzoom: isMobile ? 13.5 : 13,
             paint: {
               'line-color': outlineColor,
-              'line-opacity': ['interpolate', ['linear'], ['zoom'], 13, 0.22, 15, outlineOpacity],
-              'line-width': ['interpolate', ['linear'], ['zoom'], 13, 0.6, 16, 1.35],
+              'line-opacity': ['interpolate', ['linear'], ['zoom'], isMobile ? 13.5 : 13, 0.22, 15, outlineOpacity],
+              'line-width': ['interpolate', ['linear'], ['zoom'], isMobile ? 13.5 : 13, 0.6, 16, isMobile ? 1.15 : 1.35],
             },
           },
           firstLabelId,
         );
 
-        // 2. Ultra-Translucent Wireframe Ghost Volume (gives 3D height depth while staying see-through!)
+        // 2. Ultra-Translucent Wireframe Ghost Volume (mobile LOD filters tiny <10m fragments at city zoom)
         map.addLayer(
           {
             id: 'hk-bldg-wireframe-body',
             type: 'fill-extrusion',
             source: 'openmaptiles',
             'source-layer': 'building',
-            minzoom: 13,
-            filter: ['!=', ['get', 'hide_3d'], true],
+            minzoom: isMobile ? 13.6 : 13,
+            filter: isMobile
+              ? [
+                  'all',
+                  ['!=', ['get', 'hide_3d'], true],
+                  ['>=', ['coalesce', ['get', 'render_height'], 18], 10],
+                ]
+              : ['!=', ['get', 'hide_3d'], true],
             paint: {
               'fill-extrusion-color': isDark
                 ? [
@@ -452,31 +559,41 @@ export function TransitMap3D({
                   ],
               'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 18],
               'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
-              'fill-extrusion-opacity': ['interpolate', ['linear'], ['zoom'], 13, 0.04, 14.2, ghostOpacity],
-              'fill-extrusion-vertical-gradient': true,
+              'fill-extrusion-opacity': [
+                'interpolate',
+                ['linear'],
+                ['zoom'],
+                isMobile ? 13.6 : 13,
+                0.04,
+                14.4,
+                ghostOpacity,
+              ],
+              'fill-extrusion-vertical-gradient': !isMobile,
             },
           },
           firstLabelId,
         );
 
-        // 3. Mid-height Architectural Contour Band on tall HK skyscrapers (>55m)
-        map.addLayer(
-          {
-            id: 'hk-bldg-mid-contour',
-            type: 'fill-extrusion',
-            source: 'openmaptiles',
-            'source-layer': 'building',
-            minzoom: 14,
-            filter: ['all', ['!=', ['get', 'hide_3d'], true], ['>', ['coalesce', ['get', 'render_height'], 0], 55]],
-            paint: {
-              'fill-extrusion-color': outlineColor,
-              'fill-extrusion-base': ['-', ['*', ['coalesce', ['get', 'render_height'], 60], 0.5], 0.7],
-              'fill-extrusion-height': ['*', ['coalesce', ['get', 'render_height'], 60], 0.5],
-              'fill-extrusion-opacity': isDark ? 0.52 : 0.35,
+        // 3. Mid-height Architectural Contour Band on tall HK skyscrapers (>55m) — desktop GPU detail pass
+        if (!isMobile) {
+          map.addLayer(
+            {
+              id: 'hk-bldg-mid-contour',
+              type: 'fill-extrusion',
+              source: 'openmaptiles',
+              'source-layer': 'building',
+              minzoom: 14,
+              filter: ['all', ['!=', ['get', 'hide_3d'], true], ['>', ['coalesce', ['get', 'render_height'], 0], 55]],
+              paint: {
+                'fill-extrusion-color': outlineColor,
+                'fill-extrusion-base': ['-', ['*', ['coalesce', ['get', 'render_height'], 60], 0.5], 0.7],
+                'fill-extrusion-height': ['*', ['coalesce', ['get', 'render_height'], 60], 0.5],
+                'fill-extrusion-opacity': isDark ? 0.52 : 0.35,
+              },
             },
-          },
-          firstLabelId,
-        );
+            firstLabelId,
+          );
+        }
 
         // 4. Crisp 3D Rooftop Outline Rim Cap (gives unmistakable 3D architectural outline silhouette!)
         map.addLayer(
@@ -485,8 +602,14 @@ export function TransitMap3D({
             type: 'fill-extrusion',
             source: 'openmaptiles',
             'source-layer': 'building',
-            minzoom: 13.5,
-            filter: ['!=', ['get', 'hide_3d'], true],
+            minzoom: isMobile ? 14.1 : 13.5,
+            filter: isMobile
+              ? [
+                  'all',
+                  ['!=', ['get', 'hide_3d'], true],
+                  ['>=', ['coalesce', ['get', 'render_height'], 18], 14],
+                ]
+              : ['!=', ['get', 'hide_3d'], true],
             paint: {
               'fill-extrusion-color': roofRimColor,
               'fill-extrusion-base': [
@@ -495,7 +618,15 @@ export function TransitMap3D({
                 ['-', ['coalesce', ['get', 'render_height'], 18], 1.5],
               ],
               'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 18],
-              'fill-extrusion-opacity': ['interpolate', ['linear'], ['zoom'], 13.5, 0.2, 14.5, 0.88],
+              'fill-extrusion-opacity': [
+                'interpolate',
+                ['linear'],
+                ['zoom'],
+                isMobile ? 14.1 : 13.5,
+                0.22,
+                14.8,
+                0.88,
+              ],
             },
           },
           firstLabelId,
@@ -675,96 +806,129 @@ export function TransitMap3D({
     [],
   );
 
-  // Initialize MapLibre GL JS 3D WebGL Map
+  // Initialize MapLibre GL JS 3D WebGL Map ONCE (mobile GPU & frustum tuned; dark/light switches in-place!)
   useEffect(() => {
     if (!containerRef.current) return;
+    let disposed = false;
+    let activeMap: maplibregl.Map | null = null;
+    let readyFallbackTimer: number | null = null;
+
     setStyleLoaded(false);
+    setTilesReady(false);
 
-    const map = new maplibregl.Map({
-      container: containerRef.current,
-      style: 'https://tiles.openfreemap.org/styles/positron',
-      center: [114.1694, 22.302],
-      zoom: 14.6,
-      pitch: 64,
-      bearing: -18,
-      maxPitch: 75,
-      minZoom: 10,
-      maxZoom: 18.5,
-      dragPan: true,
-      dragRotate: true,
-      scrollZoom: true,
-      doubleClickZoom: true,
-      touchZoomRotate: true,
-      touchPitch: true,
-      cooperativeGestures: false,
-      attributionControl: false,
-    });
+    const isMobile = window.innerWidth < 1024;
+    const cappedDpr = Math.min(window.devicePixelRatio || 1, 2);
 
-    if (window.innerWidth >= 1024) {
+    const bootMap = (initialStyle: maplibregl.StyleSpecification | string, preThemed: boolean) => {
+      if (disposed || !containerRef.current) return;
+
+      const map = new maplibregl.Map({
+        container: containerRef.current,
+        style: initialStyle,
+        center: [114.1694, 22.302],
+        zoom: isMobile ? 14.15 : 14.6,
+        pitch: isMobile ? 54 : 62,
+        bearing: -18,
+        maxPitch: isMobile ? 65 : 75,
+        minZoom: 10,
+        maxZoom: 18.5,
+        pixelRatio: cappedDpr,
+        maxTileCacheSize: isMobile ? 45 : 120,
+        fadeDuration: isMobile ? 100 : 220,
+        refreshExpiredTiles: false,
+        cancelPendingTileRequestsWhileZooming: true,
+        dragPan: true,
+        dragRotate: true,
+        scrollZoom: true,
+        doubleClickZoom: true,
+        touchZoomRotate: true,
+        touchPitch: true,
+        cooperativeGestures: false,
+        attributionControl: false,
+      });
+
+      if (!isMobile) {
+        map.addControl(
+          new maplibregl.NavigationControl({ visualizePitch: true, showCompass: true }),
+          'bottom-right',
+        );
+      }
       map.addControl(
-        new maplibregl.NavigationControl({ visualizePitch: true, showCompass: true }),
+        new maplibregl.AttributionControl({
+          compact: true,
+          customAttribution: '3D Outline: OpenFreeMap / OSM · Transit: DATA.GOV.HK',
+        }),
         'bottom-right',
       );
-    }
-    map.addControl(
-      new maplibregl.AttributionControl({
-        compact: true,
-        customAttribution: '3D Outline: OpenFreeMap / OSM · Transit: DATA.GOV.HK',
-      }),
-      'bottom-right',
-    );
 
-    map.on('style.load', () => {
-      setupCustomLayers(map, darkMode, buildingStyle);
-      setStyleLoaded(true);
-    });
+      let usedPreTheme = preThemed;
+      map.on('style.load', () => {
+        if (disposed) return;
+        setupCustomLayers(map, darkModeRef.current, buildingStyleRef.current, usedPreTheme);
+        usedPreTheme = true;
+        setStyleLoaded(true);
+      });
 
-    map.on('dragstart', () => {
-      onDragRef.current();
-      setIsTouring(false);
-    });
+      const markReady = () => {
+        if (!disposed) setTilesReady(true);
+      };
+      map.once('idle', markReady);
+      readyFallbackTimer = window.setTimeout(markReady, 2200);
 
-    map.on('click', (e: maplibregl.MapMouseEvent) => {
-      if (pickModeRef.current) {
-        onPickRef.current(e.lngLat.lat, e.lngLat.lng);
-      }
-    });
+      map.on('dragstart', () => {
+        onDragRef.current();
+        setIsTouring(false);
+      });
 
-    map.on('click', 'mtr-net-stations-layer', (e: maplibregl.MapLayerMouseEvent) => {
-      const f = e.features?.[0];
-      if (!f?.properties) return;
-      const code = String(f.properties.code || '');
-      const line = String(f.properties.primaryLine || '');
-      if (code && line) onSelectMtrRef.current(code, line);
-    });
+      map.on('click', (e: maplibregl.MapMouseEvent) => {
+        if (pickModeRef.current) {
+          onPickRef.current(e.lngLat.lat, e.lngLat.lng);
+        }
+      });
 
-    map.on('mouseenter', 'mtr-net-stations-layer', () => {
-      map.getCanvas().style.cursor = 'pointer';
-    });
-    map.on('mouseleave', 'mtr-net-stations-layer', () => {
-      map.getCanvas().style.cursor = pickModeRef.current ? 'crosshair' : '';
-    });
+      map.on('click', 'mtr-net-stations-layer', (e: maplibregl.MapLayerMouseEvent) => {
+        const f = e.features?.[0];
+        if (!f?.properties) return;
+        const code = String(f.properties.code || '');
+        const line = String(f.properties.primaryLine || '');
+        if (code && line) onSelectMtrRef.current(code, line);
+      });
 
-    map.on('click', 'traffic-detectors-layer', (e: maplibregl.MapLayerMouseEvent) => {
-      const f = e.features?.[0];
-      if (!f?.properties) return;
-      const p = f.properties;
-      popupRef.current?.remove();
-      popupRef.current = new maplibregl.Popup({ closeButton: true, maxWidth: '240px' })
-        .setLngLat(e.lngLat)
-        .setHTML(
-          `<div style="padding:8px 10px;font-family:inherit;color:#0f172a;">
-            <div style="font-size:11px;font-weight:800;color:${escapeHtml(String(p.color))};">● ${escapeHtml(String(p.speed))} km/h</div>
-            <div style="font-size:12px;font-weight:700;margin-top:2px;">${escapeHtml(String(p.road))}</div>
-            <div style="font-size:10.5px;color:#64748b;margin-top:2px;">流量 ${escapeHtml(String(p.vol))} · 佔用率 ${escapeHtml(String(p.occ))}%</div>
-          </div>`,
-        )
-        .addTo(map);
-    });
+      map.on('mouseenter', 'mtr-net-stations-layer', () => {
+        map.getCanvas().style.cursor = 'pointer';
+      });
+      map.on('mouseleave', 'mtr-net-stations-layer', () => {
+        map.getCanvas().style.cursor = pickModeRef.current ? 'crosshair' : '';
+      });
 
-    mapRef.current = map;
+      map.on('click', 'traffic-detectors-layer', (e: maplibregl.MapLayerMouseEvent) => {
+        const f = e.features?.[0];
+        if (!f?.properties) return;
+        const p = f.properties;
+        popupRef.current?.remove();
+        popupRef.current = new maplibregl.Popup({ closeButton: true, maxWidth: '240px' })
+          .setLngLat(e.lngLat)
+          .setHTML(
+            `<div style="padding:8px 10px;font-family:inherit;color:#0f172a;">
+              <div style="font-size:11px;font-weight:800;color:${escapeHtml(String(p.color))};">● ${escapeHtml(String(p.speed))} km/h</div>
+              <div style="font-size:12px;font-weight:700;margin-top:2px;">${escapeHtml(String(p.road))}</div>
+              <div style="font-size:10.5px;color:#64748b;margin-top:2px;">流量 ${escapeHtml(String(p.vol))} · 佔用率 ${escapeHtml(String(p.occ))}%</div>
+            </div>`,
+          )
+          .addTo(map);
+      });
+
+      activeMap = map;
+      mapRef.current = map;
+    };
+
+    fetchRawPositronStyle()
+      .then((raw) => bootMap(buildThemedBaseStyle(raw, darkModeRef.current), true))
+      .catch(() => bootMap(POSITRON_STYLE_URL, false));
 
     return () => {
+      disposed = true;
+      if (readyFallbackTimer !== null) window.clearTimeout(readyFallbackTimer);
       stopMarkersRef.current.forEach((m) => m.remove());
       stopMarkersRef.current = [];
       vehicleMarkersRef.current.forEach((v) => v.marker.remove());
@@ -778,10 +942,27 @@ export function TransitMap3D({
       userAvatarKeyRef.current = '';
       lastFollowCameraRef.current = null;
       popupRef.current?.remove();
-      map.remove();
+      activeMap?.remove();
       mapRef.current = null;
     };
-  }, [darkMode, setupCustomLayers]);
+  }, [setupCustomLayers]);
+
+  // Switch Dark ↔ Light style smoothly in-place WITHOUT destroying WebGL context or resetting camera!
+  const appliedThemeRef = useRef(darkMode);
+  useEffect(() => {
+    if (appliedThemeRef.current === darkMode) return;
+    appliedThemeRef.current = darkMode;
+    const map = mapRef.current;
+    if (!map) return;
+    setStyleLoaded(false);
+    void fetchRawPositronStyle()
+      .then((raw) => {
+        if (mapRef.current === map) {
+          map.setStyle(buildThemedBaseStyle(raw, darkMode));
+        }
+      })
+      .catch(() => undefined);
+  }, [darkMode]);
 
   // Update building wireframe opacity dynamically when toggling Outline vs Blueprint Glass
   useEffect(() => {
@@ -1415,28 +1596,42 @@ export function TransitMap3D({
   }, [isTouring, routeDetail, tourSpeed]);
 
   const handleCyclePitch = () => {
-    const next: 62 | 45 | 0 = pitchPreset === 62 ? 45 : pitchPreset === 45 ? 0 : 62;
+    const topPitch: 62 | 54 = !isDesktop ? 54 : 62;
+    const next: 62 | 54 | 45 | 0 =
+      pitchPreset >= 54 ? 45 : pitchPreset === 45 ? 0 : topPitch;
     setPitchPreset(next);
-    mapRef.current?.easeTo({ pitch: next, duration: 500 });
+    mapRef.current?.easeTo({ pitch: next, duration: 420 });
   };
 
   const handleRotateBearing = () => {
     const map = mapRef.current;
     if (!map) return;
-    map.easeTo({ bearing: (map.getBearing() + 45) % 360, duration: 450 });
+    map.easeTo({ bearing: (map.getBearing() + 45) % 360, duration: 400 });
   };
 
   const handleResetNorth = () => {
-    mapRef.current?.easeTo({ bearing: 0, pitch: 60, duration: 500 });
+    const topPitch = !isDesktop ? 54 : 60;
+    mapRef.current?.easeTo({ bearing: 0, pitch: topPitch, duration: 450 });
   };
 
   return (
-    <div className="relative h-full w-full">
+    <div className={`relative h-full w-full ${darkMode ? 'bg-[#080e1a]' : 'bg-slate-200'}`}>
       <div
         ref={containerRef}
-        className="h-full w-full z-0"
+        className={`h-full w-full z-0 transition-opacity duration-300 ${styleLoaded ? 'opacity-100' : 'opacity-0'}`}
         aria-label="Hong Kong 3D Outline Interactive Transit Map"
       />
+
+      {/* NON-BLOCKING 3D STREAMING STATUS PILL (disappears automatically once vector tiles settle) */}
+      {!tilesReady && (
+        <div
+          style={!isDesktop ? { top: 'calc(var(--mobile-subbar-top) + 42px)' } : { top: '104px' }}
+          className="fixed right-3 lg:right-4 z-[845] pointer-events-none inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900/90 text-sky-300 border border-sky-400/30 shadow-lg text-[10.5px] font-bold backdrop-blur-md"
+        >
+          <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+          <span>{lang === 'en' ? 'Streaming 3D tiles...' : '載入 3D 建築圖層...'}</span>
+        </div>
+      )}
 
       {/* MOBILE 1-HANDED ZOOM +/- BUTTONS (respects iPhone Dynamic Island & Notch safe-area-inset-top!) */}
       {!isDesktop && (

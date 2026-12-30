@@ -46,14 +46,17 @@ import {
   showPwaNotification,
 } from './services/fcmClient';
 import { UI_TEXT, pickLang } from './i18n';
-import { TransitMap } from './components/TransitMap';
 import { SearchAndRoutePanel } from './components/SearchAndRoutePanel';
 import { NotificationsDrawer } from './components/NotificationsDrawer';
 import { TrafficInsightsDrawer } from './components/TrafficInsightsDrawer';
 import { LiveWalkGuideCard } from './components/LiveWalkGuideCard';
 
-const TransitMap3D = lazy(() =>
-  import('./components/TransitMap3D').then((m) => ({ default: m.TransitMap3D })),
+// Start fetching the 3D map module in parallel with React boot (eliminates React.lazy serial waterfall!)
+// while keeping 2D Leaflet lazy-loaded only if the user switches to 2D mode.
+const map3DImport = import('./components/TransitMap3D');
+const TransitMap3D = lazy(() => map3DImport.then((m) => ({ default: m.TransitMap3D })));
+const TransitMap = lazy(() =>
+  import('./components/TransitMap').then((m) => ({ default: m.TransitMap })),
 );
 
 interface BeforeInstallPromptEvent extends Event {
@@ -169,43 +172,31 @@ export default function App() {
     };
     window.addEventListener('beforeinstallprompt', onBeforeInstall);
 
-    // Load MTR network overlay, live road traffic, health, and saved alerts immediately on boot
+    // Priority 1 (0ms): Load MTR network immediately (small 24h CDN-cached JSON)
     void api.getMtrNetwork().then(setMtrNetwork).catch(() => undefined);
-    void api.getLiveTraffic().then(setTraffic).catch(() => undefined);
-    void api
-      .getHealth()
-      .then((h) => {
-        setDatasets(h.datasets);
-        setServerFcmConfigured(h.notifications.fcmServerConfigured);
-      })
-      .catch(() => undefined);
-    void api
-      .getAlerts()
-      .then((res) => setAlerts(res.rules))
-      .catch(() => undefined);
 
-    // Subscribe to backend SSE arrival alerts stream
-    const es = new EventSource('/api/alerts/stream');
-    es.addEventListener('arrival-alert', (ev) => {
-      try {
-        const data = JSON.parse((ev as MessageEvent).data) as {
-          title: string;
-          body: string;
-          route: string;
-          stopName: string;
-        };
-        showToast(data.title, data.body);
-        void showPwaNotification(data.title, data.body, { route: data.route });
-      } catch {
-        // ignore
-      }
-    });
+    // Priority 2 (deferred 950ms): Let 3D vector tiles & CJK fonts take 100% of mobile cellular
+    // bandwidth during initial 3D map boot before loading 765 road detectors, health & alerts!
+    const bgTimer = window.setTimeout(() => {
+      void api.getLiveTraffic().then(setTraffic).catch(() => undefined);
+      void api
+        .getHealth()
+        .then((h) => {
+          setDatasets(h.datasets);
+          setServerFcmConfigured(h.notifications.fcmServerConfigured);
+        })
+        .catch(() => undefined);
+      void api
+        .getAlerts()
+        .then((res) => setAlerts(res.rules))
+        .catch(() => undefined);
+    }, 950);
 
     return () => {
+      window.clearTimeout(bgTimer);
       window.removeEventListener('beforeinstallprompt', onBeforeInstall);
-      es.close();
     };
-  }, [showToast]);
+  }, []);
 
   // Debounced unified search
   useEffect(() => {
@@ -610,6 +601,27 @@ export default function App() {
 
   const activeAlertsCount = useMemo(() => alerts.filter((a) => a.enabled).length, [alerts]);
 
+  // Only open persistent SSE stream when user actually has active arrival alerts (saves mobile HTTP slots & battery!)
+  useEffect(() => {
+    if (activeAlertsCount === 0) return;
+    const es = new EventSource('/api/alerts/stream');
+    es.addEventListener('arrival-alert', (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as {
+          title: string;
+          body: string;
+          route: string;
+          stopName: string;
+        };
+        showToast(data.title, data.body);
+        void showPwaNotification(data.title, data.body, { route: data.route });
+      } catch {
+        // ignore
+      }
+    });
+    return () => es.close();
+  }, [activeAlertsCount, showToast]);
+
   const cycleLang = () => {
     setLang((prev) => (prev === 'zh-CN' ? 'zh-HK' : prev === 'zh-HK' ? 'en' : 'zh-CN'));
   };
@@ -622,15 +634,27 @@ export default function App() {
   return (
     <div className="relative h-[100dvh] w-screen overflow-hidden bg-slate-100 dark:bg-slate-950 select-none">
       {/* FULL-BLEED INTERACTIVE HONG KONG TRANSIT MAP (3D Outline WebGL OR 2D LandsD) */}
-      {is3DMode ? (
-        <Suspense
-          fallback={
-            <div className="h-full w-full flex flex-col items-center justify-center gap-3 bg-slate-950 text-sky-300">
-              <Loader2 className="w-8 h-8 animate-spin" />
-              <span className="text-xs font-bold">正在啟動香港 3D 線框建築與沉浸路線引擎...</span>
+      <Suspense
+        fallback={
+          <div
+            className="h-full w-full relative overflow-hidden bg-[#080e1a]"
+            style={{
+              backgroundImage:
+                'radial-gradient(circle at 50% 38%, rgba(14,165,233,0.12), transparent 62%), linear-gradient(rgba(56,189,248,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(56,189,248,0.06) 1px, transparent 1px)',
+              backgroundSize: '100% 100%, 36px 36px, 36px 36px',
+            }}
+          >
+            <div
+              style={!isDesktop ? { top: 'var(--mobile-subbar-top)' } : { top: '64px' }}
+              className="fixed left-1/2 -translate-x-1/2 z-[840] pointer-events-none inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/90 text-sky-300 border border-sky-400/30 shadow-lg text-[11px] font-bold"
+            >
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              <span>{is3DMode ? '正在載入 3D 地圖引擎...' : '正在載入 2D 地圖...'}</span>
             </div>
-          }
-        >
+          </div>
+        }
+      >
+        {is3DMode ? (
           <TransitMap3D
             darkMode={darkMode}
             lang={lang}
@@ -657,35 +681,35 @@ export default function App() {
             onSelectStop={handleSelectStop}
             onSelectMtrStation={handleSelectMtrStationFromMap}
           />
-        </Suspense>
-      ) : (
-        <TransitMap
-          darkMode={darkMode}
-          lang={lang}
-          routeDetail={routeDetail}
-          routeDynamics={routeDynamics}
-          showDynamicRouteTraffic={showDynamicRouteTraffic}
-          selectedStop={selectedStop}
-          destinationStop={destinationStop}
-          activeEtas={stopEta?.etas ?? []}
-          mtrNetwork={mtrNetwork}
-          showMtrNetwork={showMtrNetwork}
-          trafficDetectors={traffic?.detectors ?? []}
-          showTrafficLayer={showTrafficLayer}
-          speedCameras={speedCameras}
-          showCameraLayer={showCameraLayer}
-          userPosition={userPosition}
-          followMe={followMe}
-          onUserMapDrag={() => setFollowMe(false)}
-          walkRoute={walkRoute}
-          pickLocationMode={pickLocationMode}
-          onPickManualLocation={handlePickManualLocation}
-          focusPoint={focusPoint}
-          isDesktop={isDesktop}
-          onSelectStop={handleSelectStop}
-          onSelectMtrStation={handleSelectMtrStationFromMap}
-        />
-      )}
+        ) : (
+          <TransitMap
+            darkMode={darkMode}
+            lang={lang}
+            routeDetail={routeDetail}
+            routeDynamics={routeDynamics}
+            showDynamicRouteTraffic={showDynamicRouteTraffic}
+            selectedStop={selectedStop}
+            destinationStop={destinationStop}
+            activeEtas={stopEta?.etas ?? []}
+            mtrNetwork={mtrNetwork}
+            showMtrNetwork={showMtrNetwork}
+            trafficDetectors={traffic?.detectors ?? []}
+            showTrafficLayer={showTrafficLayer}
+            speedCameras={speedCameras}
+            showCameraLayer={showCameraLayer}
+            userPosition={userPosition}
+            followMe={followMe}
+            onUserMapDrag={() => setFollowMe(false)}
+            walkRoute={walkRoute}
+            pickLocationMode={pickLocationMode}
+            onPickManualLocation={handlePickManualLocation}
+            focusPoint={focusPoint}
+            isDesktop={isDesktop}
+            onSelectStop={handleSelectStop}
+            onSelectMtrStation={handleSelectMtrStationFromMap}
+          />
+        )}
+      </Suspense>
 
       {/* FLOATING TOAST NOTIFICATION */}
       {toast && (

@@ -1,5 +1,4 @@
-import { getApps, initializeApp, deleteApp, type FirebaseApp } from 'firebase/app';
-import { getMessaging, getToken, isSupported, onMessage } from 'firebase/messaging';
+import type { FirebaseApp } from 'firebase/app';
 import type { FirebaseClientConfig } from '../../shared/types';
 
 const CONFIG_STORAGE_KEY = 'hk_transit_fcm_config_v1';
@@ -130,6 +129,9 @@ export async function initFcmAndGetToken(
       statusMessage: 'PWA 系統通知已啟用！如需雲端 FCM Token 推送，請填寫下方 Firebase Web 設定及 VAPID Key。',
     };
   }
+
+  const [{ getApps, initializeApp, deleteApp }, { getMessaging, getToken, isSupported, onMessage }] =
+    await Promise.all([import('firebase/app'), import('firebase/messaging')]);
 
   const supported = await isSupported().catch(() => false);
   if (!supported) {

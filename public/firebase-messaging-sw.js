@@ -1,5 +1,6 @@
 /* Unified PWA + Firebase Cloud Messaging (FCM) Service Worker */
-const CACHE_NAME = 'hk-live-transit-v4';
+const CACHE_NAME = 'hk-live-transit-v5';
+const MAP_ASSET_CACHE = 'hk-map-assets-v1';
 const APP_SHELL = ['/', '/manifest.webmanifest', '/icons/icon.svg', '/icons/icon-192.png', '/icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {
@@ -17,7 +18,11 @@ self.addEventListener('activate', (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))),
+        Promise.all(
+          keys
+            .filter((k) => k !== CACHE_NAME && k !== MAP_ASSET_CACHE)
+            .map((k) => caches.delete(k)),
+        ),
       )
       .then(() => self.clients.claim()),
   );
@@ -37,6 +42,31 @@ self.addEventListener('fetch', (event) => {
   if (req.mode === 'navigate') {
     event.respondWith(
       fetch(req).catch(() => caches.match('/') || new Response('Offline', { status: 503 })),
+    );
+    return;
+  }
+
+  // Cache OpenFreeMap 3D fonts (200KB+ CJK glyph packs), sprites & style JSON for instant mobile 3D reloads!
+  if (
+    url.hostname === 'tiles.openfreemap.org' &&
+    (url.pathname.startsWith('/fonts/') ||
+      url.pathname.startsWith('/sprites/') ||
+      url.pathname.startsWith('/styles/'))
+  ) {
+    event.respondWith(
+      caches.open(MAP_ASSET_CACHE).then((cache) =>
+        cache.match(req).then((cached) => {
+          const netFetch = fetch(req)
+            .then((res) => {
+              if (res && res.ok) {
+                cache.put(req, res.clone());
+              }
+              return res;
+            })
+            .catch(() => cached);
+          return cached || netFetch;
+        }),
+      ),
     );
     return;
   }
