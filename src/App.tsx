@@ -64,8 +64,8 @@ interface BeforeInstallPromptEvent extends Event {
 type SheetSnap = 'peek' | 'half' | 'full';
 
 export default function App() {
-  const [lang, setLang] = useState<Language>('zh-CN');
-  const [darkMode, setDarkMode] = useState(false);
+  const [lang, setLang] = useState<Language>('zh-HK');
+  const [darkMode, setDarkMode] = useState(true);
   const [is3DMode, setIs3DMode] = useState(true);
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,

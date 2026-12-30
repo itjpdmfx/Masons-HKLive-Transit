@@ -1,7 +1,7 @@
 {
-  "name": "HK Live Transit · 香港实时交通",
+  "name": "HK Live Transit · 香港實時交通",
   "short_name": "HK Transit",
-  "description": "香港实时巴士、港铁、轻铁、专线小巴、渡轮路线地图、到站时间(ETA)、路况车速与FCM到站推送通知",
+  "description": "香港實時巴士、港鐵、輕鐵、專線小巴、渡輪路線地圖、到站時間(ETA)、路況車速與FCM到站推送通知",
   "start_url": "/?source=pwa",
   "scope": "/",
   "display": "standalone",
@@ -32,8 +32,8 @@
   ],
   "shortcuts": [
     {
-      "name": "搜寻巴士/港铁",
-      "short_name": "搜寻",
+      "name": "搜尋巴士/港鐵",
+      "short_name": "搜尋",
       "url": "/?tab=search",
       "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
     },
