@@ -143,6 +143,9 @@ export function useLiveLocation() {
       orientationCleanupRef.current();
       orientationCleanupRef.current = null;
     }
+    setPosition(null);
+    setFollowMe(false);
+    lastRawPosRef.current = null;
     setIsTracking(false);
     setIsLocating(false);
     setCompassState('idle');

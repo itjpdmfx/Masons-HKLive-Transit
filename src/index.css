@@ -10,7 +10,7 @@
     --safe-bottom: env(safe-area-inset-bottom, 0px);
     --mobile-topbar-pad: max(10px, env(safe-area-inset-top, 0px));
     --mobile-subbar-top: calc(max(10px, env(safe-area-inset-top, 0px)) + 58px);
-    --mobile-hud-top: calc(max(10px, env(safe-area-inset-top, 0px)) + 108px);
+    --mobile-hud-top: calc(max(10px, env(safe-area-inset-top, 0px)) + 142px);
   }
 
   html,
