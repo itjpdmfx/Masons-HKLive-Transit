@@ -251,10 +251,31 @@ export interface LiveUserPosition {
   timestamp: number;
 }
 
+export type PedestrianCrossingKind =
+  | 'traffic_signals'
+  | 'zebra'
+  | 'footbridge'
+  | 'subway'
+  | 'crossing';
+
+export interface PedestrianCrossingPoint {
+  id: string;
+  lat: number;
+  lng: number;
+  distanceFromStartMeters: number;
+  kind: PedestrianCrossingKind;
+  roadName?: string;
+  signalRef?: string;
+  audibleSignal?: boolean;
+  tactilePaving?: boolean;
+}
+
 export interface WalkRouteStep {
   instruction: string;
   distanceMeters: number;
   name: string;
+  kind?: 'sidewalk' | 'crossing' | 'footbridge' | 'subway' | 'arrive';
+  location?: [number, number]; // [lat, lng]
 }
 
 export interface WalkRouteResponse {
@@ -266,6 +287,7 @@ export interface WalkRouteResponse {
   coordinates: [number, number][];
   source: 'osrm-foot' | 'direct-line';
   steps: WalkRouteStep[];
+  crossings?: PedestrianCrossingPoint[];
 }
 
 export interface HkPlaceDestination {

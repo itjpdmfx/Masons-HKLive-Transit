@@ -840,25 +840,43 @@ export function TransitMap({
     group.clearLayers();
     if (!walkRoute || walkRoute.coordinates.length < 2) return;
 
-    // Outer halo for footpath clarity over HK LandsD street map
+    // High-contrast dark casing for yellow dotted pedestrian walkway over HK LandsD street map
     L.polyline(walkRoute.coordinates, {
-      color: '#ffffff',
+      color: '#0f172a',
       weight: 9,
-      opacity: 0.9,
+      opacity: 0.88,
       lineCap: 'round',
       lineJoin: 'round',
     }).addTo(group);
 
-    // Animated dashed sky-blue walking path
+    // Animated Pokeguide-style yellow dotted pedestrian walkway
     L.polyline(walkRoute.coordinates, {
-      color: '#0284c7',
+      color: '#facc15',
       weight: 5,
-      opacity: 0.95,
-      dashArray: '8 10',
+      opacity: 1,
+      dashArray: '2 10',
       className: 'hk-route-flow',
       lineCap: 'round',
       lineJoin: 'round',
     }).addTo(group);
+
+    // Signalized Traffic-Light / Zebra Crossing pins along pedestrian walkway
+    for (const cr of walkRoute.crossings ?? []) {
+      const crIcon = L.divIcon({
+        className: '',
+        iconSize: [22, 22],
+        iconAnchor: [11, 11],
+        html: `<div style="width:22px;height:22px;border-radius:9999px;background:#0f172a;border:2px solid #facc15;display:flex;align-items:center;justify-content:center;font-size:11px;box-shadow:0 3px 8px rgba(0,0,0,0.45);">🚦</div>`,
+      });
+      L.marker([cr.lat, cr.lng], { icon: crIcon, zIndexOffset: 1170 })
+        .bindTooltip(
+          `<div style="font-size:11.5px;font-weight:800;">🚦 ${
+            lang === 'en' ? 'Traffic Light Crossing' : '交通燈行人過路處'
+          }${cr.roadName ? ` · ${escapeHtml(cr.roadName)}` : ''}${cr.audibleSignal ? ' 🔊' : ''}</div>`,
+          { direction: 'top', offset: [0, -10] },
+        )
+        .addTo(group);
+    }
 
     // Midpoint walking badge showing distance & walk minutes
     const midPt = walkRoute.coordinates[Math.floor(walkRoute.coordinates.length / 2)];

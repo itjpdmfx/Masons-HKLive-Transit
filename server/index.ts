@@ -10,6 +10,7 @@ import { transitDataService } from './services/transitDataService.js';
 import { roadTrafficService } from './services/roadTrafficService.js';
 import { routeDynamicsService } from './services/routeDynamicsService.js';
 import { fcmAlertService } from './services/fcmAlertService.js';
+import { computePedestrianWalkRoute } from './services/pedestrianRouteService.js';
 import { haversineMeters } from './utils/textNormalize.js';
 
 const app = express();
@@ -65,35 +66,6 @@ app.get('/api/nearby', async (req, res) => {
   }
 });
 
-function calcBearingDeg(lat1: number, lng1: number, lat2: number, lng2: number): number {
-  const toRad = (d: number) => (d * Math.PI) / 180;
-  const toDeg = (r: number) => (r * 180) / Math.PI;
-  const phi1 = toRad(lat1);
-  const phi2 = toRad(lat2);
-  const dLam = toRad(lng2 - lng1);
-  const y = Math.sin(dLam) * Math.cos(phi2);
-  const x = Math.cos(phi1) * Math.sin(phi2) - Math.sin(phi1) * Math.cos(phi2) * Math.cos(dLam);
-  return (Math.round(toDeg(Math.atan2(y, x))) + 360) % 360;
-}
-
-function formatOsrmStep(type?: string, modifier?: string, name?: string): string {
-  const road = name ? `沿 ${name} ` : '';
-  if (type === 'arrive') return '抵達目標車站 / 上車位置';
-  if (type === 'depart') return `${road}開始步行前往`;
-  const modMap: Record<string, string> = {
-    left: '左轉',
-    'slight left': '靠左前方',
-    'sharp left': '向左急轉',
-    right: '右轉',
-    'slight right': '靠右前方',
-    'sharp right': '向右急轉',
-    straight: '直行',
-    uturn: '掉頭',
-  };
-  const turn = (modifier && modMap[modifier]) || '繼續前行';
-  return `${turn}${name ? `進入 ${name}` : ''}`;
-}
-
 app.get('/api/walk-route', async (req, res) => {
   const fromLat = Number(req.query.fromLat);
   const fromLng = Number(req.query.fromLng);
@@ -109,88 +81,9 @@ app.get('/api/walk-route', async (req, res) => {
     return;
   }
 
-  const directDist = haversineMeters(fromLat, fromLng, toLat, toLng);
-  const bearingDeg = calcBearingDeg(fromLat, fromLng, toLat, toLng);
-
-  // Real Hong Kong pedestrian footpath routing via FOSSGIS OSM routed-foot server
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
-    const url = `https://routing.openstreetmap.de/routed-foot/route/v1/foot/${fromLng.toFixed(6)},${fromLat.toFixed(6)};${toLng.toFixed(6)},${toLat.toFixed(6)}?overview=full&geometries=geojson&steps=true`;
-    const osrmRes = await fetch(url, {
-      signal: controller.signal,
-      headers: { 'User-Agent': 'HK-Live-Transit-Dashboard/1.0' },
-    });
-    clearTimeout(timer);
-
-    if (osrmRes.ok) {
-      const json = (await osrmRes.json()) as {
-        routes?: {
-          distance: number;
-          duration: number;
-          geometry?: { coordinates: [number, number][] };
-          legs?: {
-            steps?: {
-              distance: number;
-              name?: string;
-              maneuver?: { type?: string; modifier?: string };
-            }[];
-          }[];
-        }[];
-      };
-      const best = json.routes?.[0];
-      if (
-        best?.geometry?.coordinates?.length &&
-        best.distance <= Math.max(directDist * 2.5, directDist + 280)
-      ) {
-        const coords: [number, number][] = best.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
-        // Human comfortable HK walking speed ~75m/min (4.5 km/h including crosswalks)
-        const walkMins = Math.max(1, Math.round(best.distance / 75));
-        const steps = (best.legs?.[0]?.steps ?? [])
-          .filter((s) => s.distance >= 5 || s.maneuver?.type === 'arrive')
-          .slice(0, 8)
-          .map((s) => ({
-            instruction: formatOsrmStep(s.maneuver?.type, s.maneuver?.modifier, s.name),
-            distanceMeters: Math.round(s.distance),
-            name: s.name || '',
-          }));
-        res.json({
-          from: { lat: fromLat, lng: fromLng },
-          to: { lat: toLat, lng: toLng },
-          distanceMeters: Math.round(best.distance),
-          durationMinutes: walkMins,
-          bearingDeg,
-          coordinates: coords,
-          source: 'osrm-foot',
-          steps,
-        });
-        return;
-      }
-    }
-  } catch {
-    // Graceful direct-line fallback
-  }
-
-  const walkMins = Math.max(1, Math.round((directDist * 1.2) / 75));
-  res.json({
-    from: { lat: fromLat, lng: fromLng },
-    to: { lat: toLat, lng: toLng },
-    distanceMeters: Math.round(directDist),
-    durationMinutes: walkMins,
-    bearingDeg,
-    coordinates: [
-      [fromLat, fromLng],
-      [toLat, toLng],
-    ],
-    source: 'direct-line',
-    steps: [
-      {
-        instruction: `沿直線方向步行約 ${Math.round(directDist)} 米前往車站`,
-        distanceMeters: Math.round(directDist),
-        name: '',
-      },
-    ],
-  });
+  const route = await computePedestrianWalkRoute(fromLat, fromLng, toLat, toLng);
+  res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+  res.json(route);
 });
 
 // Network/IP approximate fallback for desktop browsers without GPS/OS location permissions

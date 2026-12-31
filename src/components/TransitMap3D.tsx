@@ -656,6 +656,7 @@ export function TransitMap3D({
       addSourceSafe('route-3d-pillars');
       addSourceSafe('walk-route-line');
       addSourceSafe('walk-3d-ribbon');
+      addSourceSafe('walk-crossings');
       addSourceSafe('live-vehicles-3d');
       addSourceSafe('live-vehicles-shadow');
 
@@ -823,7 +824,7 @@ export function TransitMap3D({
         });
       }
 
-      // E. 3D Elevated Walking Guidance Path (from live user GPS to boarding stop)
+      // E. 3D Elevated Pedestrian Walkway Guidance Path (Pokeguide-style Yellow Dotted Sidewalk Line + Traffic Light Crossings!)
       if (!map.getLayer('walk-glow-layer')) {
         map.addLayer({
           id: 'walk-glow-layer',
@@ -831,10 +832,10 @@ export function TransitMap3D({
           source: 'walk-route-line',
           layout: { 'line-cap': 'round', 'line-join': 'round' },
           paint: {
-            'line-color': '#38bdf8',
-            'line-width': 14,
+            'line-color': '#facc15',
+            'line-width': 15,
             'line-blur': 7,
-            'line-opacity': 0.5,
+            'line-opacity': 0.42,
           },
         });
       }
@@ -844,10 +845,10 @@ export function TransitMap3D({
           type: 'fill-extrusion',
           source: 'walk-3d-ribbon',
           paint: {
-            'fill-extrusion-color': '#0ea5e9',
-            'fill-extrusion-base': 1.5,
-            'fill-extrusion-height': 4.5,
-            'fill-extrusion-opacity': 0.92,
+            'fill-extrusion-color': '#0f172a',
+            'fill-extrusion-base': 1.0,
+            'fill-extrusion-height': 2.8,
+            'fill-extrusion-opacity': 0.78,
           },
         });
       }
@@ -858,10 +859,23 @@ export function TransitMap3D({
           source: 'walk-route-line',
           layout: { 'line-cap': 'round', 'line-join': 'round' },
           paint: {
-            'line-color': '#ffffff',
-            'line-width': 3,
-            'line-dasharray': [2, 2.5],
-            'line-opacity': 0.95,
+            'line-color': '#fde047',
+            'line-width': 5,
+            'line-dasharray': [0.25, 1.65],
+            'line-opacity': 1,
+          },
+        });
+      }
+      if (!map.getLayer('walk-crossings-layer')) {
+        map.addLayer({
+          id: 'walk-crossings-layer',
+          type: 'circle',
+          source: 'walk-crossings',
+          paint: {
+            'circle-radius': 6.5,
+            'circle-color': '#f59e0b',
+            'circle-stroke-width': 2,
+            'circle-stroke-color': '#ffffff',
           },
         });
       }
@@ -1681,17 +1695,19 @@ export function TransitMap3D({
     };
   }, [routeDetail, routeDynamics, styleLoaded, showDynamicRouteTraffic, selectedStop, destinationStop]);
 
-  // Render 3D Elevated Walking Footpath
+  // Render 3D Elevated Yellow-Dotted Pedestrian Walkway & Signalized Traffic-Light Crossings
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleLoaded) return;
     const lineSrc = map.getSource('walk-route-line') as maplibregl.GeoJSONSource | undefined;
     const ribbonSrc = map.getSource('walk-3d-ribbon') as maplibregl.GeoJSONSource | undefined;
+    const crossSrc = map.getSource('walk-crossings') as maplibregl.GeoJSONSource | undefined;
     if (!lineSrc || !ribbonSrc) return;
 
     if (!walkRoute || walkRoute.coordinates.length < 2) {
       lineSrc.setData(EMPTY_FC);
       ribbonSrc.setData(EMPTY_FC);
+      crossSrc?.setData(EMPTY_FC);
       return;
     }
 
@@ -1709,7 +1725,7 @@ export function TransitMap3D({
       ],
     });
 
-    const ribbonPoly = polylineToRibbonPolygon(walkRoute.coordinates, 7);
+    const ribbonPoly = polylineToRibbonPolygon(walkRoute.coordinates, 5.5);
     ribbonSrc.setData(
       ribbonPoly
         ? {
@@ -1718,6 +1734,15 @@ export function TransitMap3D({
           }
         : EMPTY_FC,
     );
+
+    crossSrc?.setData({
+      type: 'FeatureCollection',
+      features: (walkRoute.crossings ?? []).map((cr) => ({
+        type: 'Feature',
+        properties: { kind: cr.kind },
+        geometry: { type: 'Point', coordinates: [cr.lng, cr.lat] },
+      })),
+    });
   }, [walkRoute, styleLoaded]);
 
   // Render Real-Time User GPS as a 3D Standing Human Figurine + Flat Ground Compass Beam!

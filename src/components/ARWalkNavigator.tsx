@@ -65,16 +65,19 @@ function metersPerDegLng(lat: number): number {
   return 111320 * Math.cos((lat * Math.PI) / 180);
 }
 
-/** Resamples a footpath polyline starting near userPos into evenly spaced 3D ground points every `stepMeters` */
+/**
+ * Projects userPos onto the exact closest segment of the pedestrian walkway polyline
+ * (preserving every 90° sidewalk corner & crosswalk turn!) and resamples dense ground dots every `stepMeters`.
+ */
 function sampleFootpathAhead(
   userLat: number,
   userLng: number,
   targetLat: number,
   targetLng: number,
   routeCoords: [number, number][] | undefined,
-  stepMeters = 5.5,
-  maxMeters = 90,
-): { lat: number; lng: number; distAlong: number; segBearing: number }[] {
+  stepMeters = 1.75,
+  maxMeters = 82,
+): { lat: number; lng: number; distAlong: number; segBearing: number; userAlongStart: number }[] {
   const raw: [number, number][] =
     routeCoords && routeCoords.length >= 2
       ? routeCoords
@@ -83,32 +86,65 @@ function sampleFootpathAhead(
           [targetLat, targetLng],
         ];
 
-  // Find nearest vertex/segment index to current user position so behind-user segments are skipped
-  let bestIdx = 0;
-  let bestD = Infinity;
-  for (let i = 0; i < raw.length; i++) {
-    const d = haversineMeters(userLat, userLng, raw[i][0], raw[i][1]);
-    if (d < bestD) {
-      bestD = d;
-      bestIdx = i;
+  // Exact perpendicular projection onto closest segment so we never cut sidewalk corners diagonally!
+  let bestSegIdx = 0;
+  let bestPerp = Infinity;
+  let projLat = raw[0][0];
+  let projLng = raw[0][1];
+  let userAlongStart = 0;
+  let cum = 0;
+
+  for (let i = 0; i < raw.length - 1; i++) {
+    const [lat1, lng1] = raw[i];
+    const [lat2, lng2] = raw[i + 1];
+    const mLng = metersPerDegLng((lat1 + lat2) / 2);
+    const ax = (lng1 - userLng) * mLng;
+    const ay = (lat1 - userLat) * METERS_PER_DEG_LAT;
+    const bx = (lng2 - userLng) * mLng;
+    const by = (lat2 - userLat) * METERS_PER_DEG_LAT;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    const segLen = Math.sqrt(lenSq);
+    const t = lenSq > 0.01 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq)) : 0;
+    const perp = Math.hypot(ax + dx * t, ay + dy * t);
+
+    if (perp < bestPerp) {
+      bestPerp = perp;
+      bestSegIdx = i;
+      projLat = lat1 + (lat2 - lat1) * t;
+      projLng = lng1 + (lng2 - lng1) * t;
+      userAlongStart = cum + segLen * t;
     }
+    cum += segLen;
   }
 
-  const chain: [number, number][] = [[userLat, userLng], ...raw.slice(Math.min(bestIdx + 1, raw.length - 1))];
+  // If user is > 18m off the snapped sidewalk, prepend a short connector to the sidewalk projection point
+  const chain: [number, number][] =
+    bestPerp > 3.5
+      ? [[userLat, userLng], [projLat, projLng], ...raw.slice(bestSegIdx + 1)]
+      : [[projLat, projLng], ...raw.slice(bestSegIdx + 1)];
+
   const last = chain[chain.length - 1];
-  if (!last || haversineMeters(last[0], last[1], targetLat, targetLng) > 4) {
+  if (!last || haversineMeters(last[0], last[1], targetLat, targetLng) > 3) {
     chain.push([targetLat, targetLng]);
   }
 
-  const out: { lat: number; lng: number; distAlong: number; segBearing: number }[] = [];
+  const out: {
+    lat: number;
+    lng: number;
+    distAlong: number;
+    segBearing: number;
+    userAlongStart: number;
+  }[] = [];
   let acc = 0;
-  let nextSample = 3.6; // start 3.6m in front of user's feet
+  let nextSample = 1.8; // first yellow dot 1.8m in front of feet
 
   for (let i = 0; i < chain.length - 1 && nextSample <= maxMeters; i++) {
     const [lat1, lng1] = chain[i];
     const [lat2, lng2] = chain[i + 1];
     const segLen = haversineMeters(lat1, lng1, lat2, lng2);
-    if (segLen < 0.4) continue;
+    if (segLen < 0.25) continue;
     const brg = bearingDeg(lat1, lng1, lat2, lng2);
 
     while (acc + segLen >= nextSample && nextSample <= maxMeters) {
@@ -118,6 +154,7 @@ function sampleFootpathAhead(
         lng: lng1 + (lng2 - lng1) * t,
         distAlong: nextSample,
         segBearing: brg,
+        userAlongStart,
       });
       nextSample += stepMeters;
     }
@@ -514,34 +551,30 @@ export function ARWalkNavigator({
           curTarget.lat,
           curTarget.lng,
           curRoute?.coordinates,
-          5.2,
-          84,
+          1.75,
+          82,
         );
 
-        // First waypoint bearing for immediate turn guidance (Pokeguide walks along real sidewalk corners!)
-        const immediateTarget = samples[1] ?? samples[0] ?? { lat: curTarget.lat, lng: curTarget.lng };
+        // Next sidewalk waypoint (~5m ahead) for responsive street-corner & crosswalk turn guidance
+        const immediateTarget =
+          samples[2] ?? samples[1] ?? samples[0] ?? { lat: curTarget.lat, lng: curTarget.lng };
         const guideBrg = bearingDeg(curPos.lat, curPos.lng, immediateTarget.lat, immediateTarget.lng);
         const relTurn = relativeAngleDeg(guideBrg, camYawDeg);
         const isAligned = Math.abs(relTurn) <= 18;
-        const pathMainRgb = barrierFreeRef.current
-          ? '56, 189, 248'
-          : isAligned
-            ? '16, 185, 129'
-            : '14, 165, 233';
 
-        // 2. Draw 3D Perspective Glowing AR Sidewalk Carpet along real footpath waypoints
-        const ribbonHalfW = 0.68; // 1.36m wide sidewalk AR lane
+        // 2. Subtle Pedestrian Sidewalk Corridor Envelope (`±0.54m` wide) beneath the Yellow Dotted Ground Line
+        const ribbonHalfW = 0.54;
         const leftPts: { x: number; y: number; d: number }[] = [];
         const rightPts: { x: number; y: number; d: number }[] = [];
 
-        for (const s of samples) {
+        for (let i = 0; i < samples.length; i += 2) {
+          const s = samples[i];
           const [e, n] = toEN(s.lat, s.lng);
           const bRad = (s.segBearing * Math.PI) / 180;
-          // Perpendicular right vector to footpath segment
           const rx = Math.cos(bRad) * ribbonHalfW;
           const ry = -Math.sin(bRad) * ribbonHalfW;
-          const pL = projectENU(e - rx, n - ry, 0.03);
-          const pR = projectENU(e + rx, n + ry, 0.03);
+          const pL = projectENU(e - rx, n - ry, 0.02);
+          const pR = projectENU(e + rx, n + ry, 0.02);
           if (pL && pR) {
             leftPts.push({ x: pL.x, y: pL.y, d: s.distAlong });
             rightPts.push({ x: pR.x, y: pR.y, d: s.distAlong });
@@ -558,65 +591,162 @@ export function ARWalkNavigator({
           const nearY = Math.max(leftPts[0].y, rightPts[0].y);
           const farY = Math.min(leftPts[leftPts.length - 1].y, rightPts[rightPts.length - 1].y);
           const carpetGrad = ctx.createLinearGradient(0, nearY, 0, farY);
-          carpetGrad.addColorStop(0, `rgba(${pathMainRgb}, 0.42)`);
-          carpetGrad.addColorStop(0.6, `rgba(${pathMainRgb}, 0.24)`);
-          carpetGrad.addColorStop(1, `rgba(${pathMainRgb}, 0.03)`);
+          carpetGrad.addColorStop(0, 'rgba(250, 204, 21, 0.19)');
+          carpetGrad.addColorStop(0.6, 'rgba(250, 204, 21, 0.09)');
+          carpetGrad.addColorStop(1, 'rgba(250, 204, 21, 0.01)');
           ctx.fillStyle = carpetGrad;
           ctx.fill();
-
-          // Glowing sidewalk lane borders
-          ctx.strokeStyle = `rgba(125, 211, 252, 0.82)`;
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.moveTo(leftPts[0].x, leftPts[0].y);
-          for (let i = 1; i < leftPts.length; i++) ctx.lineTo(leftPts[i].x, leftPts[i].y);
-          ctx.moveTo(rightPts[0].x, rightPts[0].y);
-          for (let i = 1; i < rightPts.length; i++) ctx.lineTo(rightPts[i].x, rightPts[i].y);
-          ctx.stroke();
         }
 
-        // 3. Draw Animated Flowing 3D AR Ground Chevrons (`❯`) sliding along the sidewalk!
-        const pulsePhase = (now / 520) % 1; // 0..1 forward wave
-        for (let idx = 0; idx < samples.length; idx++) {
+        // 3. SIGNATURE POKEGUIDE-STYLE YELLOW DOTTED LINE ON THE AR PEDESTRIAN GROUND!
+        // Drawn far-to-near (painter's order) with dark contrast rim + glowing #facc15 yellow dot + #fef9c3 core
+        const waveSlot = Math.floor((now / 95) % 8);
+        for (let idx = samples.length - 1; idx >= 0; idx--) {
           const s = samples[idx];
           const [e, n] = toEN(s.lat, s.lng);
-          const bRad = (s.segBearing * Math.PI) / 180;
-          const fx = Math.sin(bRad);
-          const fy = Math.cos(bRad);
-          const rx = Math.cos(bRad);
-          const ry = -Math.sin(bRad);
+          const pt = projectENU(e, n, 0.05);
+          if (!pt) continue;
 
-          // Advance chevron smoothly along its segment for living AR motion
-          const slide = pulsePhase * 2.6;
-          const ce = e + fx * slide;
-          const cn = n + fy * slide;
+          const fade = Math.max(0.22, 1 - s.distAlong / 86);
+          const isPulseDot = idx % 8 === waveSlot || idx % 8 === (waveSlot + 1) % 8;
+          // True 3D perspective ground-foreshortened dot size
+          const baseRx = Math.min(14.5, Math.max(2.6, (focal * 0.19) / pt.z));
+          const rx = isPulseDot ? baseRx * 1.18 : baseRx;
+          const ry = Math.max(1.6, rx * 0.52);
 
-          const tip = projectENU(ce + fx * 0.95, cn + fy * 0.95, 0.12);
-          const tailL = projectENU(ce - fx * 0.55 - rx * 0.56, cn - fy * 0.55 - ry * 0.56, 0.12);
-          const tailC = projectENU(ce - fx * 0.1, cn - fy * 0.1, 0.12);
-          const tailR = projectENU(ce - fx * 0.55 + rx * 0.56, cn - fy * 0.55 + ry * 0.56, 0.12);
+          ctx.save();
+          // High-contrast dark rim so yellow dots stay crystal clear on light HK concrete pavement in daylight
+          ctx.beginPath();
+          ctx.ellipse(pt.x, pt.y, rx + 1.8, ry + 1.2, 0, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(15, 23, 42, ${(fade * 0.78).toFixed(2)})`;
+          ctx.fill();
 
-          if (tip && tailL && tailC && tailR) {
-            const fade = Math.max(0.14, 1 - s.distAlong / 86);
-            const highlight = idx % 3 === Math.floor((now / 260) % 3) ? 1 : 0.72;
+          // Glowing golden-yellow dot body
+          ctx.beginPath();
+          ctx.ellipse(pt.x, pt.y, rx, ry, 0, 0, Math.PI * 2);
+          ctx.fillStyle = isPulseDot
+            ? `rgba(254, 240, 138, ${Math.min(1, fade * 1.1).toFixed(2)})`
+            : `rgba(250, 204, 21, ${fade.toFixed(2)})`;
+          ctx.shadowColor = '#f59e0b';
+          ctx.shadowBlur = isPulseDot ? 16 : 9;
+          ctx.fill();
+
+          // Bright center highlight dot
+          ctx.shadowBlur = 0;
+          ctx.beginPath();
+          ctx.ellipse(pt.x, pt.y - ry * 0.1, rx * 0.45, ry * 0.45, 0, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(255, 255, 255, ${(fade * 0.85).toFixed(2)})`;
+          ctx.fill();
+          ctx.restore();
+
+          // Every 5th yellow dot (~8.7m), embed a sleek golden directional ground chevron (`❯`)
+          if (idx % 5 === 2) {
+            const bRad = (s.segBearing * Math.PI) / 180;
+            const fx = Math.sin(bRad);
+            const fy = Math.cos(bRad);
+            const rvx = Math.cos(bRad);
+            const rvy = -Math.sin(bRad);
+
+            const tip = projectENU(e + fx * 0.65, n + fy * 0.65, 0.09);
+            const wingL = projectENU(e - fx * 0.35 - rvx * 0.44, n - fy * 0.35 - rvy * 0.44, 0.09);
+            const wingR = projectENU(e - fx * 0.35 + rvx * 0.44, n - fy * 0.35 + rvy * 0.44, 0.09);
+            if (tip && wingL && wingR) {
+              ctx.save();
+              ctx.strokeStyle = `rgba(254, 249, 195, ${(fade * 0.95).toFixed(2)})`;
+              ctx.lineWidth = Math.max(1.6, Math.min(3.5, (focal * 0.045) / pt.z));
+              ctx.lineCap = 'round';
+              ctx.lineJoin = 'round';
+              ctx.beginPath();
+              ctx.moveTo(wingL.x, wingL.y);
+              ctx.lineTo(tip.x, tip.y);
+              ctx.lineTo(wingR.x, wingR.y);
+              ctx.stroke();
+              ctx.restore();
+            }
+          }
+        }
+
+        // 3B. 3D AR TRAFFIC LIGHT & PEDESTRIAN STUDDED CROSSINGS ON THE STREET GROUND!
+        const userAlong = samples[0]?.userAlongStart ?? 0;
+        const crossings = curRoute?.crossings ?? [];
+        for (const cr of crossings) {
+          const dToCross = haversineMeters(curPos.lat, curPos.lng, cr.lat, cr.lng);
+          // Only render crossings ahead along the route (or within 12m currently crossing) up to 95m
+          if (cr.distanceFromStartMeters < userAlong - 12 || dToCross > 95) continue;
+
+          const [ce, cn] = toEN(cr.lat, cr.lng);
+          // Draw Hong Kong yellow road-crossing ground studs + zebra bar across the path
+          const nearSample =
+            samples.find((sp) => Math.abs(sp.distAlong - dToCross) < 6) ?? samples[0];
+          const cBrgRad = ((nearSample?.segBearing ?? guideBrg) * Math.PI) / 180;
+          const rvx = Math.cos(cBrgRad);
+          const rvy = -Math.sin(cBrgRad);
+          const fvx = Math.sin(cBrgRad);
+          const fvy = Math.cos(cBrgRad);
+
+          for (const sideOffset of [-0.75, -0.45, -0.15, 0.15, 0.45, 0.75]) {
+            for (const rowOffset of [-0.7, 0.7]) {
+              const stud = projectENU(
+                ce + rvx * sideOffset + fvx * rowOffset,
+                cn + rvy * sideOffset + fvy * rowOffset,
+                0.06,
+              );
+              if (stud) {
+                const sr = Math.min(5, Math.max(1.8, (focal * 0.08) / stud.z));
+                ctx.fillStyle = '#fde047';
+                ctx.strokeStyle = '#0f172a';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.arc(stud.x, stud.y, sr, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+              }
+            }
+          }
+
+          // Floating 3D Traffic-Light Crossing Curb Badge (`🚦 交通燈過路處 · 16m`)
+          const crossGround = projectENU(ce, cn, 0.08);
+          const crossTop = projectENU(ce, cn, 2.35);
+          if (crossTop && crossGround) {
             ctx.save();
+            ctx.strokeStyle = 'rgba(250, 204, 21, 0.9)';
+            ctx.lineWidth = 2;
+            ctx.setLineDash([3, 3]);
             ctx.beginPath();
-            ctx.moveTo(tailL.x, tailL.y);
-            ctx.lineTo(tip.x, tip.y);
-            ctx.lineTo(tailR.x, tailR.y);
-            ctx.lineTo(tailC.x, tailC.y);
-            ctx.closePath();
-
-            ctx.fillStyle = isAligned
-              ? `rgba(110, 231, 183, ${(fade * highlight).toFixed(2)})`
-              : `rgba(56, 189, 248, ${(fade * highlight).toFixed(2)})`;
-            ctx.shadowColor = isAligned ? '#10b981' : '#0ea5e9';
-            ctx.shadowBlur = 12;
-            ctx.fill();
-
-            ctx.strokeStyle = `rgba(255, 255, 255, ${(fade * 0.95).toFixed(2)})`;
-            ctx.lineWidth = Math.max(1, 2.2 - s.distAlong / 50);
+            ctx.moveTo(crossTop.x, crossTop.y + 12);
+            ctx.lineTo(crossGround.x, crossGround.y);
             ctx.stroke();
+            ctx.setLineDash([]);
+
+            const label =
+              cr.kind === 'footbridge'
+                ? curLang === 'en'
+                  ? `🌉 Footbridge · ${dToCross}m`
+                  : `🌉 行人天橋 · ${dToCross}m`
+                : cr.kind === 'subway'
+                  ? curLang === 'en'
+                    ? `🚇 Subway · ${dToCross}m`
+                    : `🚇 行人隧道 · ${dToCross}m`
+                  : curLang === 'en'
+                    ? `🚦 Traffic Light · ${dToCross}m`
+                    : `🚦 交通燈過路處 · ${dToCross}m${cr.audibleSignal ? ' 🔊' : ''}`;
+
+            ctx.font = '800 11px Inter, "PingFang HK", "Noto Sans TC", sans-serif';
+            const lw = ctx.measureText(label).width + 20;
+            const lh = 26;
+            const lx = Math.max(8, Math.min(w - lw - 8, crossTop.x - lw / 2));
+            const ly = Math.max(132, Math.min(h - 210, crossTop.y - lh / 2));
+
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.93)';
+            ctx.strokeStyle = '#facc15';
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.roundRect(lx, ly, lw, lh, 13);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = '#fef08a';
+            ctx.fillText(label, lx + 10, ly + 17);
             ctx.restore();
           }
         }
@@ -782,6 +912,18 @@ export function ARWalkNavigator({
         ctx.textBaseline = 'middle';
         ctx.fillText('N', nx, ny);
 
+        // Yellow dotted footpath preview on Mini-Radar
+        ctx.fillStyle = '#facc15';
+        for (let ri = 0; ri < samples.length; ri += 4) {
+          const sp = samples[ri];
+          const sBrg = bearingDeg(curPos.lat, curPos.lng, sp.lat, sp.lng);
+          const sRad = ((sBrg - camYawDeg - 90) * Math.PI) / 180;
+          const sR = Math.min(rSize - 9, (sp.distAlong / 95) * (rSize - 9));
+          ctx.beginPath();
+          ctx.arc(rxCenter + Math.cos(sRad) * sR, ryCenter + Math.sin(sRad) * sR, 1.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
         // Target dot on radar
         const targetBrg = bearingDeg(curPos.lat, curPos.lng, curTarget.lat, curTarget.lng);
         const tRelRad = ((targetBrg - camYawDeg - 90) * Math.PI) / 180;
@@ -901,7 +1043,45 @@ export function ARWalkNavigator({
           : `港鐵進站捷徑提示：建議使用朝${approachDir}方向的最近地面出入口進站，落月台後可選近扶手電梯車卡方便轉乘。`;
     }
 
-    return { dist, mins, brg, dirTxt, catchText, catchTone, mtrTip };
+    // Next upcoming Pedestrian Traffic-Light / Footbridge / Subway Crossing alert along the sidewalk
+    let nextCrossingBanner: string | null = null;
+    const allCrossings = walkRoute?.crossings ?? [];
+    if (allCrossings.length > 0) {
+      const upcomingCrossings = allCrossings
+        .map((c) => ({
+          ...c,
+          distNow: haversineMeters(position.lat, position.lng, c.lat, c.lng),
+        }))
+        .sort((a, b) => a.distanceFromStartMeters - b.distanceFromStartMeters);
+
+      const nextCr = upcomingCrossings.find((c) => c.distNow <= 120) ?? upcomingCrossings[0];
+      if (nextCr && nextCr.distNow <= 160) {
+        const roadPart = nextCr.roadName ? `（${nextCr.roadName}）` : '';
+        const soundPart = nextCr.audibleSignal
+          ? lang === 'en'
+            ? ' · 🔊 Audible Signal'
+            : ' · 🔊 電子發聲燈'
+          : '';
+        if (nextCr.kind === 'footbridge') {
+          nextCrossingBanner =
+            lang === 'en'
+              ? `🌉 Footbridge ${nextCr.distNow}m ahead${roadPart}`
+              : `🌉 前方 ${nextCr.distNow}m 行人天橋${roadPart} · 請沿黃色虛線登橋`;
+        } else if (nextCr.kind === 'subway') {
+          nextCrossingBanner =
+            lang === 'en'
+              ? `🚇 Pedestrian Subway ${nextCr.distNow}m ahead${roadPart}`
+              : `🚇 前方 ${nextCr.distNow}m 行人隧道${roadPart} · 請沿黃色虛線進入`;
+        } else {
+          nextCrossingBanner =
+            lang === 'en'
+              ? `🚦 Traffic Light Crossing ${nextCr.distNow}m ahead${roadPart}${soundPart} (${allCrossings.length} total)`
+              : `🚦 前方 ${nextCr.distNow}m 交通燈行人過路處${roadPart}${soundPart} · 請按綠公仔過路（全程 ${allCrossings.length} 個過路處）`;
+        }
+      }
+    }
+
+    return { dist, mins, brg, dirTxt, catchText, catchTone, mtrTip, nextCrossingBanner };
   }, [target, position, walkRoute, targetEtas, barrierFree, lang, placeHint]);
 
   if (!open || !target) return null;
@@ -1004,6 +1184,13 @@ export function ARWalkNavigator({
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {/* Pedestrian Traffic-Light / Crosswalk Alert Banner */}
+        {hudStats?.nextCrossingBanner && (
+          <div className="pointer-events-auto rounded-xl bg-amber-950/90 backdrop-blur-md border border-yellow-400/55 px-3 py-2 text-[11px] text-yellow-200 font-bold leading-relaxed shadow-lg">
+            {hudStats.nextCrossingBanner}
+          </div>
+        )}
 
         {/* Pokeguide-style MTR Exit / Optimal Concourse & Barrier-Free Smart Tip */}
         {hudStats?.mtrTip && (
