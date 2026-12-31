@@ -44,6 +44,7 @@ interface TransitMapProps {
   onPickManualLocation: (lat: number, lng: number) => void;
   focusPoint: { lat: number; lng: number; zoom?: number; ts: number } | null;
   isDesktop: boolean;
+  sidebarOffsetLeft?: number;
   onSelectStop: (stop: UnifiedStop) => void;
   onSelectMtrStation: (stationCode: string, lineCode: string) => void;
   onNavigateMtrExit?: (exit: MtrExitItem, openAr: boolean) => void;
@@ -136,6 +137,7 @@ export function TransitMap({
   onPickManualLocation,
   focusPoint,
   isDesktop,
+  sidebarOffsetLeft = 450,
   onSelectStop,
   onSelectMtrStation,
   onNavigateMtrExit,
@@ -720,7 +722,7 @@ export function TransitMap({
       const bounds = L.latLngBounds(pts);
       const mobileBottomPad = Math.min(Math.round(window.innerHeight * 0.56) + 56, window.innerHeight - 160);
       map.fitBounds(bounds, {
-        paddingTopLeft: isDesktop ? [450, 70] : [24, 68],
+        paddingTopLeft: isDesktop ? [Math.max(40, sidebarOffsetLeft), 70] : [24, 72],
         paddingBottomRight: isDesktop ? [60, 50] : [24, Math.max(mobileBottomPad, 280)],
         maxZoom: 15,
         animate: true,
@@ -728,7 +730,7 @@ export function TransitMap({
     } else if (pts.length === 1) {
       map.setView(pts[0], 15, { animate: true });
     }
-  }, [routeDetail, isDesktop]);
+  }, [routeDetail, isDesktop, sidebarOffsetLeft]);
 
   // Render ALL LIVE MOVING VEHICLES (MTR trains, Buses, Minibuses, LRT, Ferries) with smooth 1-second interpolation!
   useEffect(() => {
@@ -1117,13 +1119,13 @@ export function TransitMap({
       />
       {!isDesktop && (
         <div
-          style={{ top: 'var(--mobile-subbar-top)' }}
-          className="fixed left-3 z-[855] flex flex-col rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg border border-slate-200/80 dark:border-slate-700 overflow-hidden"
+          style={{ top: 'var(--mobile-subbar-top)', left: 'max(12px, env(safe-area-inset-left, 0px))' }}
+          className="fixed z-[855] flex flex-col rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg border border-slate-200/80 dark:border-slate-700 overflow-hidden"
         >
           <button
             type="button"
             onClick={() => mapRef.current?.zoomIn()}
-            className="w-9 h-9 flex items-center justify-center text-slate-800 dark:text-white active:bg-slate-200 dark:active:bg-slate-800 border-b border-slate-200/80 dark:border-slate-700 cursor-pointer"
+            className="w-10 h-10 flex items-center justify-center text-slate-800 dark:text-white active:bg-slate-200 dark:active:bg-slate-800 border-b border-slate-200/80 dark:border-slate-700 cursor-pointer touch-manipulation"
             aria-label="Zoom in"
           >
             <Plus className="w-4 h-4" />
@@ -1131,7 +1133,7 @@ export function TransitMap({
           <button
             type="button"
             onClick={() => mapRef.current?.zoomOut()}
-            className="w-9 h-9 flex items-center justify-center text-slate-800 dark:text-white active:bg-slate-200 dark:active:bg-slate-800 cursor-pointer"
+            className="w-10 h-10 flex items-center justify-center text-slate-800 dark:text-white active:bg-slate-200 dark:active:bg-slate-800 cursor-pointer touch-manipulation"
             aria-label="Zoom out"
           >
             <Minus className="w-4 h-4" />

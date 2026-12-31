@@ -149,6 +149,7 @@ interface TransitMap3DProps {
   onPickManualLocation: (lat: number, lng: number) => void;
   focusPoint: { lat: number; lng: number; zoom?: number; ts: number } | null;
   isDesktop: boolean;
+  sidebarOffsetLeft?: number;
   onSelectStop: (stop: UnifiedStop) => void;
   onSelectMtrStation: (stationCode: string, lineCode: string) => void;
   onNavigateMtrExit?: (exit: MtrExitItem, openAr: boolean) => void;
@@ -281,6 +282,7 @@ export function TransitMap3D({
   onPickManualLocation,
   focusPoint,
   isDesktop,
+  sidebarOffsetLeft = 450,
   onSelectStop,
   onSelectMtrStation,
   onNavigateMtrExit,
@@ -1819,15 +1821,15 @@ export function TransitMap3D({
       const mobileBottom = Math.min(Math.round(window.innerHeight * 0.54) + 50, window.innerHeight - 160);
       map.fitBounds(bounds, {
         padding: isDesktop
-          ? { top: 80, bottom: 80, left: 450, right: 60 }
-          : { top: 70, bottom: Math.max(mobileBottom, 260), left: 26, right: 26 },
+          ? { top: 80, bottom: 80, left: Math.max(40, sidebarOffsetLeft), right: 60 }
+          : { top: 76, bottom: Math.max(mobileBottom, 260), left: 26, right: 26 },
         pitch: pitchPreset,
         bearing: -18,
         maxZoom: 15.6,
         duration: 900,
       });
     }
-  }, [routeDetail, isDesktop, styleLoaded, pitchPreset]);
+  }, [routeDetail, isDesktop, sidebarOffsetLeft, styleLoaded, pitchPreset]);
 
   // Render Live 3D VEHICLE MODELS (MTR trains, double-decker buses, minibuses, light rail) riding the ribbon
   useEffect(() => {
@@ -2253,16 +2255,16 @@ export function TransitMap3D({
         </div>
       )}
 
-      {/* MOBILE 1-HANDED ZOOM +/- BUTTONS (respects iPhone Dynamic Island & Notch safe-area-inset-top!) */}
+      {/* MOBILE 1-HANDED ZOOM +/- BUTTONS (40px Apple HIG touch targets, respects iPhone Dynamic Island & Notch!) */}
       {!isDesktop && (
         <div
-          style={{ top: 'var(--mobile-subbar-top)' }}
-          className="fixed left-3 z-[855] flex flex-col rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg border border-slate-200/80 dark:border-slate-700 overflow-hidden"
+          style={{ top: 'var(--mobile-subbar-top)', left: 'max(12px, env(safe-area-inset-left, 0px))' }}
+          className="fixed z-[855] flex flex-col rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg border border-slate-200/80 dark:border-slate-700 overflow-hidden"
         >
           <button
             type="button"
             onClick={() => mapRef.current?.zoomIn({ duration: 220 })}
-            className="w-9 h-9 flex items-center justify-center text-slate-800 dark:text-white active:bg-slate-200 dark:active:bg-slate-800 border-b border-slate-200/80 dark:border-slate-700 cursor-pointer"
+            className="w-10 h-10 flex items-center justify-center text-slate-800 dark:text-white active:bg-slate-200 dark:active:bg-slate-800 border-b border-slate-200/80 dark:border-slate-700 cursor-pointer touch-manipulation"
             aria-label="Zoom in"
           >
             <Plus className="w-4 h-4" />
@@ -2270,7 +2272,7 @@ export function TransitMap3D({
           <button
             type="button"
             onClick={() => mapRef.current?.zoomOut({ duration: 220 })}
-            className="w-9 h-9 flex items-center justify-center text-slate-800 dark:text-white active:bg-slate-200 dark:active:bg-slate-800 cursor-pointer"
+            className="w-10 h-10 flex items-center justify-center text-slate-800 dark:text-white active:bg-slate-200 dark:active:bg-slate-800 cursor-pointer touch-manipulation"
             aria-label="Zoom out"
           >
             <Minus className="w-4 h-4" />
@@ -2280,15 +2282,19 @@ export function TransitMap3D({
 
       {/* FLOATING 3D IMMERSIVE CONTROLS & ROUTE FLY-THROUGH BAR */}
       <div
-        style={!isDesktop ? { top: 'var(--mobile-subbar-top)' } : undefined}
+        style={
+          !isDesktop
+            ? { top: 'var(--mobile-subbar-top)', right: 'max(12px, env(safe-area-inset-right, 0px))' }
+            : undefined
+        }
         className={`fixed z-[855] flex items-center gap-1.5 flex-wrap pointer-events-none ${
           isDesktop
-            ? 'top-[60px] right-4 justify-end max-w-[540px]'
-            : 'right-3 flex-col items-end'
+            ? 'top-[62px] right-4 justify-end max-w-[540px]'
+            : 'flex-col items-end'
         }`}
       >
-        <div className="pointer-events-auto flex items-center gap-1 px-2 py-1.5 rounded-xl bg-slate-900/92 text-white backdrop-blur-xl shadow-xl border border-sky-400/35">
-          <span className="inline-flex items-center gap-1 text-[10.5px] font-black text-sky-300 px-1">
+        <div className="pointer-events-auto flex items-center gap-1 px-1.5 md:px-2 py-1 md:py-1.5 rounded-xl bg-slate-900/92 text-white backdrop-blur-xl shadow-xl border border-sky-400/35">
+          <span className="hidden md:inline-flex items-center gap-1 text-[10.5px] font-black text-sky-300 px-1">
             <Box className="w-3.5 h-3.5" />
             <span>3D</span>
           </span>
@@ -2296,17 +2302,17 @@ export function TransitMap3D({
           <button
             type="button"
             onClick={() => setBuildingStyle((b) => (b === 'outline' ? 'blueprint' : 'outline'))}
-            className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10.5px] font-bold transition cursor-pointer inline-flex items-center gap-1"
+            className="min-h-[32px] px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 active:bg-white/25 text-[11px] font-bold transition cursor-pointer inline-flex items-center gap-1 touch-manipulation"
             title="切換建築線框 / 透視風格"
           >
-            <Layers className="w-3 h-3 text-sky-300" />
-            <span>{buildingStyle === 'outline' ? '線框建築' : '透視藍圖'}</span>
+            <Layers className="w-3.5 h-3.5 text-sky-300" />
+            <span>{buildingStyle === 'outline' ? (isDesktop ? '線框建築' : '線框') : isDesktop ? '透視藍圖' : '藍圖'}</span>
           </button>
 
           <button
             type="button"
             onClick={handleCyclePitch}
-            className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10.5px] font-bold tabular-nums transition cursor-pointer"
+            className="min-h-[32px] px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 active:bg-white/25 text-[11px] font-bold tabular-nums transition cursor-pointer touch-manipulation"
             title="切換 3D 傾角"
           >
             {pitchPreset}°
@@ -2315,7 +2321,7 @@ export function TransitMap3D({
           <button
             type="button"
             onClick={handleRotateBearing}
-            className="p-1 rounded-lg bg-white/10 hover:bg-white/20 transition cursor-pointer"
+            className="w-8 h-8 flex items-center justify-center rounded-lg bg-white/10 hover:bg-white/20 active:bg-white/25 transition cursor-pointer touch-manipulation"
             title="順時針旋轉 45°"
           >
             <RotateCw className="w-3.5 h-3.5" />
@@ -2324,7 +2330,7 @@ export function TransitMap3D({
           <button
             type="button"
             onClick={handleResetNorth}
-            className="p-1 rounded-lg bg-white/10 hover:bg-white/20 transition cursor-pointer"
+            className="w-8 h-8 flex items-center justify-center rounded-lg bg-white/10 hover:bg-white/20 active:bg-white/25 transition cursor-pointer touch-manipulation"
             title="重設正北方向"
           >
             <Compass className="w-3.5 h-3.5" />
@@ -2340,10 +2346,10 @@ export function TransitMap3D({
                 if (!isTouring && tourProgress >= 0.99) setTourProgress(0);
                 setIsTouring((t) => !t);
               }}
-              className="inline-flex items-center gap-1.5 text-[11px] font-extrabold cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-[11px] font-extrabold cursor-pointer touch-manipulation"
             >
               {isTouring ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-              <span>{isTouring ? '暫停 3D 巡航' : '沉浸 3D 路線巡航'}</span>
+              <span>{isTouring ? '暫停巡航' : isDesktop ? '沉浸 3D 路線巡航' : '3D 巡航'}</span>
             </button>
 
             {isTouring && (

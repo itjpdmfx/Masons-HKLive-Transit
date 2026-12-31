@@ -984,7 +984,7 @@ export function SearchAndRoutePanel({
                 onQueryChange(e.target.value);
               }}
               placeholder={t.searchPlaceholder}
-              className="w-full pl-9 pr-8 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800/90 text-sm font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500 transition select-text"
+              className="w-full pl-9 pr-8 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800/90 text-[16px] md:text-sm font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500 transition select-text"
             />
             {query && (
               <button
@@ -1014,8 +1014,8 @@ export function SearchAndRoutePanel({
           </button>
         </div>
 
-        {/* Mode Filter Chips */}
-        <div className="flex items-center flex-wrap gap-1.5">
+        {/* Mode Filter Chips (single-row horizontal swipe on mobile to save vertical space; wrap on iPad/Desktop) */}
+        <div className="flex items-center flex-nowrap overflow-x-auto no-scrollbar touch-pan-x md:flex-wrap gap-1.5 pb-0.5">
           {MODE_OPTIONS.map((m) => {
             const active = modeFilter === m;
             return (
@@ -1023,7 +1023,7 @@ export function SearchAndRoutePanel({
                 key={m}
                 type="button"
                 onClick={() => onModeFilterChange(m)}
-                className={`px-2.5 py-1 rounded-lg text-[11.5px] font-bold transition shrink-0 cursor-pointer ${
+                className={`px-3 py-1.5 md:px-2.5 md:py-1 rounded-lg text-xs md:text-[11.5px] font-bold transition shrink-0 cursor-pointer touch-manipulation ${
                   active
                     ? 'bg-slate-900 dark:bg-sky-500 text-white shadow-sm'
                     : 'bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'

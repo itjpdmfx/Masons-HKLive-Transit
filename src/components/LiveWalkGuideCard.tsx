@@ -31,6 +31,7 @@ import {
 interface LiveWalkGuideCardProps {
   lang: Language;
   isDesktop: boolean;
+  sidebarOffsetLeft?: number;
   position: LiveUserPosition | null;
   isTracking: boolean;
   isLocating: boolean;
@@ -54,6 +55,7 @@ interface LiveWalkGuideCardProps {
 export function LiveWalkGuideCard({
   lang,
   isDesktop,
+  sidebarOffsetLeft = 442,
   position,
   isTracking,
   isLocating,
@@ -164,12 +166,14 @@ export function LiveWalkGuideCard({
       style={
         !isDesktop
           ? { top: 'var(--mobile-hud-top)', transform: 'translateZ(0)' }
-          : { transform: 'translateZ(0)' }
+          : {
+              left: `${Math.max(16, sidebarOffsetLeft)}px`,
+              maxWidth: `min(390px, calc(100vw - ${Math.max(16, sidebarOffsetLeft) + 24}px))`,
+              transform: 'translateZ(0)',
+            }
       }
-      className={`fixed z-[890] pointer-events-auto ${
-        isDesktop
-          ? 'bottom-5 left-[442px] w-[390px] max-w-[calc(100vw-470px)]'
-          : 'left-3 right-3'
+      className={`fixed z-[890] pointer-events-auto transition-all duration-300 ${
+        isDesktop ? 'bottom-5 w-[390px]' : 'left-3 right-3'
       }`}
     >
       <div className="rounded-2xl bg-slate-900/95 text-white backdrop-blur-xl shadow-2xl border border-sky-400/30 overflow-hidden">

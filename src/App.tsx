@@ -13,6 +13,8 @@ import {
   LocateFixed,
   Map as MapIcon,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Search,
   Sun,
   TrainFront,
@@ -75,10 +77,17 @@ export default function App() {
   const [lang, setLang] = useState<Language>('zh-HK');
   const [darkMode, setDarkMode] = useState(true);
   const [is3DMode, setIs3DMode] = useState(true);
-  const [isDesktop, setIsDesktop] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280,
   );
+  // 3-tier responsive layout: Mobile (<768px) uses bottom sheet; iPad (768-1279px) & Desktop (>=1280px) use floating side panel
+  const isDesktop = viewportWidth >= 768;
+  const isTablet = viewportWidth >= 768 && viewportWidth < 1280;
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sheetSnap, setSheetSnap] = useState<SheetSnap>('half');
+
+  const sidebarWidthPx = viewportWidth >= 1280 ? 410 : viewportWidth >= 1024 ? 372 : 336;
+  const sidebarOffsetLeft = !isDesktop ? 0 : sidebarCollapsed ? 24 : sidebarWidthPx + 32;
 
   // Search & Transit selection state
   const [query, setQuery] = useState('');
@@ -173,9 +182,13 @@ export default function App() {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
 
-  // Responsive viewport detection
+  // Responsive viewport detection (Mobile < 768px, iPad 768-1279px, Desktop >= 1280px)
   useEffect(() => {
-    const onResize = () => setIsDesktop(window.innerWidth >= 1024);
+    const onResize = () => {
+      const w = window.innerWidth;
+      setViewportWidth(w);
+      if (w >= 1280) setSidebarCollapsed(false);
+    };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
@@ -795,7 +808,7 @@ export default function App() {
   const t = UI_TEXT[lang];
 
   const sheetHeightClass =
-    sheetSnap === 'full' ? 'h-[82dvh]' : sheetSnap === 'half' ? 'h-[52dvh]' : 'h-[126px]';
+    sheetSnap === 'full' ? 'h-[84dvh]' : sheetSnap === 'half' ? 'h-[52dvh]' : 'h-[132px]';
 
   return (
     <div className="relative h-[100dvh] w-screen overflow-hidden bg-slate-100 dark:bg-slate-950 select-none">
@@ -844,6 +857,7 @@ export default function App() {
             onPickManualLocation={handlePickManualLocation}
             focusPoint={focusPoint}
             isDesktop={isDesktop}
+            sidebarOffsetLeft={sidebarOffsetLeft}
             onSelectStop={handleSelectStop}
             onSelectMtrStation={handleSelectMtrStationFromMap}
             onNavigateMtrExit={handleNavigateToMtrExit}
@@ -872,6 +886,7 @@ export default function App() {
             onPickManualLocation={handlePickManualLocation}
             focusPoint={focusPoint}
             isDesktop={isDesktop}
+            sidebarOffsetLeft={sidebarOffsetLeft}
             onSelectStop={handleSelectStop}
             onSelectMtrStation={handleSelectMtrStationFromMap}
             onNavigateMtrExit={handleNavigateToMtrExit}
@@ -900,17 +915,32 @@ export default function App() {
         </div>
       )}
 
-      {/* DESKTOP LEFT TRANSIT CONTROL SIDEBAR */}
-      {isDesktop && (
-        <aside className="fixed top-4 left-4 bottom-4 w-[410px] z-[900] rounded-2xl bg-white/95 dark:bg-slate-950/95 backdrop-blur-xl shadow-2xl border border-slate-200/90 dark:border-slate-800 flex flex-col overflow-hidden">
+      {/* IPAD & DESKTOP COLLAPSIBLE LEFT TRANSIT CONTROL SIDEBAR */}
+      {isDesktop && sidebarCollapsed && (
+        <button
+          type="button"
+          onClick={() => setSidebarCollapsed(false)}
+          className="fixed top-4 left-4 z-[900] inline-flex items-center gap-2 px-3.5 py-2.5 rounded-2xl bg-slate-900/95 hover:bg-slate-800 text-white shadow-2xl border border-sky-400/40 backdrop-blur-xl text-xs font-extrabold cursor-pointer touch-manipulation transition"
+          title="展開搜尋與路線側欄"
+        >
+          <PanelLeftOpen className="w-4 h-4 text-sky-400" />
+          <span>{lang === 'en' ? 'Search & Routes' : '展開搜尋 / 路線'}</span>
+        </button>
+      )}
+
+      {isDesktop && !sidebarCollapsed && (
+        <aside
+          style={{ width: `${sidebarWidthPx}px` }}
+          className="fixed top-4 left-4 bottom-4 z-[900] rounded-2xl bg-white/95 dark:bg-slate-950/95 backdrop-blur-xl shadow-2xl border border-slate-200/90 dark:border-slate-800 flex flex-col overflow-hidden transition-[width] duration-200"
+        >
           {/* App Brand Header */}
-          <div className="px-4 py-3 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0 bg-gradient-to-r from-slate-900 via-slate-900 to-sky-950 text-white">
+          <div className="px-3.5 xl:px-4 py-3 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0 bg-gradient-to-r from-slate-900 via-slate-900 to-sky-950 text-white">
             <div className="flex items-center gap-2.5 min-w-0">
-              <img src="/icons/icon.svg" alt="HK Transit" className="w-8 h-8 rounded-lg shadow" />
+              <img src="/icons/icon.svg" alt="HK Transit" className="w-8 h-8 rounded-lg shadow shrink-0" />
               <div className="min-w-0">
                 <h1 className="text-sm font-black tracking-tight truncate flex items-center gap-1.5">
                   <span>{t.appName}</span>
-                  <span className="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  <span className="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
                 </h1>
                 <p className="text-[10px] text-sky-200/85 truncate">{t.appSub}</p>
               </div>
@@ -920,7 +950,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={cycleLang}
-                className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition"
+                className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition touch-manipulation"
                 title="切換語言 Language"
               >
                 <Globe className="w-3.5 h-3.5" />
@@ -929,11 +959,22 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setDarkMode((d) => !d)}
-                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer transition"
+                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer transition touch-manipulation"
                 title="切換深淺色主題"
               >
                 {darkMode ? <Sun className="w-4 h-4 text-amber-300" /> : <Moon className="w-4 h-4" />}
               </button>
+              {isTablet && (
+                <button
+                  type="button"
+                  onClick={() => setSidebarCollapsed(true)}
+                  className="p-1.5 rounded-lg bg-white/10 hover:bg-sky-500/30 text-sky-200 cursor-pointer transition touch-manipulation"
+                  title="收起側欄查看全屏 3D 地圖"
+                  aria-label="收起側欄"
+                >
+                  <PanelLeftClose className="w-4 h-4" />
+                </button>
+              )}
             </div>
           </div>
 
@@ -984,18 +1025,18 @@ export default function App() {
         </aside>
       )}
 
-      {/* TOP-RIGHT FLOATING ACTION & LAYER BAR (DESKTOP + MOBILE) */}
+      {/* TOP-RIGHT FLOATING ACTION & LAYER BAR (MOBILE + IPAD + DESKTOP ADAPTIVE) */}
       <div
         className={`fixed z-[875] flex items-center gap-1.5 pointer-events-none ${
           isDesktop
             ? 'top-4 right-4'
-            : 'top-0 left-0 right-0 px-3 pt-safe pb-2 bg-gradient-to-b from-slate-950/70 via-slate-950/30 to-transparent justify-between'
+            : 'top-0 left-0 right-0 px-safe pt-safe pb-2 bg-gradient-to-b from-slate-950/75 via-slate-950/35 to-transparent justify-between'
         }`}
       >
         {!isDesktop && (
-          <div className="pointer-events-auto flex items-center gap-1.5 px-2 py-1.5 rounded-xl bg-slate-900/90 text-white backdrop-blur-md shadow-lg border border-white/10 shrink-0">
+          <div className="pointer-events-auto flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900/90 text-white backdrop-blur-md shadow-lg border border-white/10 shrink-0">
             <img src="/icons/icon.svg" alt="HK" className="w-4 h-4 rounded" />
-            <span className="text-[11px] font-black tracking-tight">HK</span>
+            <span className="text-[11.5px] font-black tracking-tight">HK</span>
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
           </div>
         )}
@@ -1004,7 +1045,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setIs3DMode((v) => !v)}
-            className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-black shadow-lg backdrop-blur-md border transition cursor-pointer shrink-0 ${
+            className={`inline-flex items-center gap-1 min-h-[36px] px-2.5 py-2 rounded-xl text-xs font-black shadow-lg backdrop-blur-md border transition cursor-pointer shrink-0 touch-manipulation ${
               is3DMode
                 ? 'bg-gradient-to-r from-sky-500 to-indigo-600 text-white border-sky-300'
                 : 'bg-white/95 dark:bg-slate-900/95 text-slate-800 dark:text-slate-100 border-slate-200/80 dark:border-slate-700 hover:border-sky-400'
@@ -1020,27 +1061,29 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleToggleTrafficLayer}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-bold shadow-lg backdrop-blur-md border transition cursor-pointer shrink-0 ${
+                className={`inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-2 rounded-xl text-xs font-bold shadow-lg backdrop-blur-md border transition cursor-pointer shrink-0 touch-manipulation ${
                   showTrafficLayer
                     ? 'bg-emerald-600 text-white border-emerald-400'
                     : 'bg-white/95 dark:bg-slate-900/95 text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-slate-700 hover:border-sky-400'
                 }`}
+                title="主要幹道實時車速圖層"
               >
                 <Gauge className="w-3.5 h-3.5" />
-                <span>實時車速</span>
+                <span className="hidden xl:inline">實時車速</span>
               </button>
 
               <button
                 type="button"
                 onClick={handleToggleCameraLayer}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-bold shadow-lg backdrop-blur-md border transition cursor-pointer shrink-0 ${
+                className={`inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-2 rounded-xl text-xs font-bold shadow-lg backdrop-blur-md border transition cursor-pointer shrink-0 touch-manipulation ${
                   showCameraLayer
                     ? 'bg-amber-500 text-slate-950 border-amber-300'
                     : 'bg-white/95 dark:bg-slate-900/95 text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-slate-700 hover:border-amber-400'
                 }`}
+                title="顯示全港偵速攝影機"
               >
                 <Camera className="w-3.5 h-3.5" />
-                <span>偵速機</span>
+                <span className="hidden xl:inline">偵速機</span>
               </button>
             </>
           )}
@@ -1048,20 +1091,21 @@ export default function App() {
           <button
             type="button"
             onClick={() => setShowMtrNetwork((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-bold shadow-lg backdrop-blur-md border transition cursor-pointer shrink-0 ${
+            className={`inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-2 rounded-xl text-xs font-bold shadow-lg backdrop-blur-md border transition cursor-pointer shrink-0 touch-manipulation ${
               showMtrNetwork
                 ? 'bg-[#AC2E44] text-white border-rose-400/60'
                 : 'bg-white/95 dark:bg-slate-900/95 text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-slate-700'
             }`}
+            title="開關港鐵路網及車站出入口地標"
           >
             <TrainFront className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">港鐵網</span>
+            <span className="hidden lg:inline">港鐵網</span>
           </button>
 
           <button
             type="button"
             onClick={handleFindNearby}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-bold shadow-lg backdrop-blur-md border transition cursor-pointer shrink-0 ${
+            className={`inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-2 rounded-xl text-xs font-bold shadow-lg backdrop-blur-md border transition cursor-pointer shrink-0 touch-manipulation ${
               isTracking
                 ? 'bg-sky-600 text-white border-sky-400'
                 : 'bg-white/95 dark:bg-slate-900/95 text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-slate-700 hover:border-sky-400'
@@ -1069,7 +1113,7 @@ export default function App() {
             title="實時 GPS / Wi-Fi / 流動數據定位與指南針方向"
           >
             <LocateFixed className={`w-4 h-4 ${isLocating ? 'animate-spin' : ''}`} />
-            <span className="hidden sm:inline">{isTracking ? '實時定位中' : '實時定位'}</span>
+            <span className="hidden lg:inline">{isTracking ? '實時定位中' : '實時定位'}</span>
           </button>
 
           {!isDesktop && (
@@ -1077,14 +1121,14 @@ export default function App() {
               <button
                 type="button"
                 onClick={cycleLang}
-                className="px-2 py-2 rounded-xl bg-white/95 dark:bg-slate-900/95 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-700 shadow-lg text-[11px] font-extrabold cursor-pointer shrink-0"
+                className="min-h-[36px] px-2.5 py-2 rounded-xl bg-white/95 dark:bg-slate-900/95 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-700 shadow-lg text-[11px] font-extrabold cursor-pointer shrink-0 touch-manipulation"
               >
                 {lang === 'zh-CN' ? '简' : lang === 'zh-HK' ? '繁' : 'EN'}
               </button>
               <button
                 type="button"
                 onClick={() => setDarkMode((d) => !d)}
-                className="p-2 rounded-xl bg-white/95 dark:bg-slate-900/95 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-700 shadow-lg cursor-pointer shrink-0"
+                className="w-9 h-9 flex items-center justify-center rounded-xl bg-white/95 dark:bg-slate-900/95 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-700 shadow-lg cursor-pointer shrink-0 touch-manipulation"
               >
                 {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
               </button>
@@ -1100,19 +1144,21 @@ export default function App() {
                   if (!traffic) void loadTraffic();
                   if (speedCameras.length === 0) void loadCameras();
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/95 dark:bg-slate-900/95 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700 shadow-lg backdrop-blur-md hover:border-sky-400 text-xs font-bold cursor-pointer"
+                className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 xl:px-3 py-2 rounded-xl bg-white/95 dark:bg-slate-900/95 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700 shadow-lg backdrop-blur-md hover:border-sky-400 text-xs font-bold cursor-pointer touch-manipulation"
+                title="實時路況與政府開放數據源"
               >
                 <Activity className="w-3.5 h-3.5 text-amber-500" />
-                <span>路況與數據源</span>
+                <span className="hidden xl:inline">路況與數據源</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setNotifOpen(true)}
-                className="relative inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 dark:bg-sky-600 text-white border border-slate-700 dark:border-sky-400 shadow-lg text-xs font-bold hover:bg-slate-800 dark:hover:bg-sky-500 cursor-pointer"
+                className="relative inline-flex items-center gap-1.5 min-h-[36px] px-2.5 xl:px-3 py-2 rounded-xl bg-slate-900 dark:bg-sky-600 text-white border border-slate-700 dark:border-sky-400 shadow-lg text-xs font-bold hover:bg-slate-800 dark:hover:bg-sky-500 cursor-pointer touch-manipulation"
+                title="FCM / PWA 到站推送通知"
               >
                 <Bell className="w-3.5 h-3.5" />
-                <span>FCM / 到站推送</span>
+                <span className="hidden xl:inline">FCM / 到站推送</span>
                 {activeAlertsCount > 0 && (
                   <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-black tabular-nums">
                     {activeAlertsCount}
@@ -1124,7 +1170,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => void handleInstallPwa()}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 shadow-lg text-xs font-black cursor-pointer"
+                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 shadow-lg text-xs font-black cursor-pointer touch-manipulation"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>PWA</span>
@@ -1138,6 +1184,14 @@ export default function App() {
       {/* MOBILE RESPONSIVE BOTTOM SHEET + BOTTOM TAB BAR */}
       {!isDesktop && (
         <>
+          {/* Subtle dim backdrop when mobile sheet is expanded full-screen; tap outside to return to map */}
+          {sheetSnap === 'full' && (
+            <div
+              onClick={() => setSheetSnap('peek')}
+              className="fixed inset-0 z-[895] bg-slate-950/35 backdrop-blur-[1px] transition-opacity"
+              aria-hidden="true"
+            />
+          )}
           {/* Mobile Swipeable Bottom Sheet Header */}
           <section
             style={{
@@ -1345,6 +1399,7 @@ export default function App() {
       <LiveWalkGuideCard
         lang={lang}
         isDesktop={isDesktop}
+        sidebarOffsetLeft={sidebarOffsetLeft}
         position={userPosition}
         isTracking={isTracking}
         isLocating={isLocating}

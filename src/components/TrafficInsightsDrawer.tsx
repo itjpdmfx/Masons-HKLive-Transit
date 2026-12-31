@@ -44,10 +44,20 @@ export function TrafficInsightsDrawer({
     .slice(0, 12);
 
   return (
-    <div className="fixed inset-0 z-[1200] flex justify-end bg-slate-950/45 backdrop-blur-xs">
-      <div className="w-full max-w-md h-full bg-white dark:bg-slate-950 shadow-2xl border-l border-slate-200 dark:border-slate-800 flex flex-col">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-[1200] flex items-end md:items-stretch justify-end bg-slate-950/50 backdrop-blur-xs"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full md:max-w-[430px] h-[88dvh] md:h-full rounded-t-3xl md:rounded-none bg-white dark:bg-slate-950 shadow-2xl border-t md:border-t-0 md:border-l border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden"
+      >
+        {/* Mobile grab handle */}
+        <div className="md:hidden pt-2 pb-0.5 flex justify-center shrink-0">
+          <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700" />
+        </div>
         {/* Header */}
-        <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between pt-safe">
+        <div className="px-4 py-3 md:pt-safe border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
             <span className="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center">
               <Activity className="w-4 h-4" />
@@ -73,7 +83,8 @@ export function TrafficInsightsDrawer({
             <button
               type="button"
               onClick={onClose}
-              className="p-2 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              className="w-10 h-10 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 active:bg-slate-200 dark:active:bg-slate-700 cursor-pointer touch-manipulation"
+              aria-label="關閉實時路況"
             >
               <X className="w-5 h-5" />
             </button>
