@@ -73,6 +73,13 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function cleanStopSignName(raw: string): string {
+  return raw
+    .replace(/\s*\([A-Z]{1,4}\d{1,4}[A-Z]?\)\s*$/i, '')
+    .replace(/\s*\[[A-Z0-9]+\]\s*$/i, '')
+    .trim();
+}
+
 function interpolateOnPolyline(coords: [number, number][], ratio: number): [number, number] {
   if (coords.length === 0) return [22.308, 114.172];
   if (coords.length === 1 || ratio <= 0) return coords[0];
@@ -438,54 +445,72 @@ export function TransitMap({
       }
     }
 
-    // Render every stop along route
+    // Render every stop along route (with visible Stop # + Stop/Station Name across ALL transport modes!)
+    const isRailOrFerry = route.mode === 'MTR' || route.mode === 'LRT' || route.mode === 'FERRY';
+    const labelRefs: { marker: L.Marker; idx: number; alwaysShowName: boolean }[] = [];
+
     stops.forEach((stop, index) => {
       const isSelected = selectedStop?.stopId === stop.stopId && selectedStop?.mode === stop.mode;
       const isDest = destinationStop?.stopId === stop.stopId && destinationStop?.mode === stop.mode;
       const isStart = index === 0;
       const isEnd = index === stops.length - 1;
       const label = pickLang(lang, stop.nameTc, stop.nameSc, stop.nameEn);
+      const shortLabel = cleanStopSignName(label);
 
-      const size = isSelected || isDest ? 30 : isStart || isEnd ? 25 : 19;
-      const bg = isSelected
+      const size = isSelected || isDest ? 26 : isStart || isEnd ? 23 : 19;
+      const numBg = isSelected
         ? '#0284c7'
         : isDest
           ? '#7c3aed'
           : isStart
             ? '#059669'
-            : isEnd
-              ? '#0f172a'
-              : darkMode
-                ? '#1e293b'
-                : '#ffffff';
-      const textColor = isSelected || isDest || isStart || isEnd ? '#ffffff' : darkMode ? '#f8fafc' : '#0f172a';
-      const borderColor = isSelected ? '#ffffff' : isDest ? '#ffffff' : routeColor;
+            : routeColor;
+      const pillBg = isSelected
+        ? '#0284c7'
+        : isDest
+          ? '#7c3aed'
+          : darkMode
+            ? 'rgba(15, 23, 42, 0.92)'
+            : 'rgba(255, 255, 255, 0.95)';
+      const pillText = isSelected || isDest ? '#ffffff' : darkMode ? '#f8fafc' : '#0f172a';
+      const borderColor = isSelected || isDest ? '#ffffff' : routeColor;
 
       const icon = L.divIcon({
         className: '',
         iconSize: [size, size],
         iconAnchor: [size / 2, size / 2],
         html: `
-          <div style="position:relative;width:${size}px;height:${size}px;display:flex;align-items:center;justify-content:center;">
+          <div style="position:relative;width:${size}px;height:${size}px;display:flex;align-items:center;">
             ${
               isSelected || isDest
                 ? `<span class="hk-pulse-ring" style="position:absolute;inset:-4px;border-radius:9999px;background:${isDest ? '#7c3aed' : '#0284c7'};opacity:0.45;"></span>`
                 : ''
             }
-            <span style="
+            <div data-2d-stop-pill style="
               position:relative;
-              width:${size}px;height:${size}px;
+              display:inline-flex;align-items:center;gap:4px;
+              background:${pillBg};color:${pillText};
+              border:${isSelected || isDest ? '2.5px' : '1.8px'} solid ${borderColor};
               border-radius:9999px;
-              background:${bg};
-              color:${textColor};
-              border:${isSelected || isDest ? '3px' : '2.5px'} solid ${borderColor};
-              box-shadow:0 3px 10px rgba(15,23,42,0.28);
-              display:flex;align-items:center;justify-content:center;
-              font-size:${isSelected || isDest ? '11px' : '9.5px'};
-              font-weight:800;
-              line-height:1;
-              cursor:pointer;
-            ">${stop.seq ?? index + 1}</span>
+              padding:1.5px 7px 1.5px 2px;
+              box-shadow:0 3px 10px rgba(15,23,42,0.32);
+              white-space:nowrap;cursor:pointer;
+            ">
+              <span style="
+                min-width:${size - 4}px;height:${size - 4}px;
+                padding:0 3px;
+                border-radius:9999px;
+                background:${numBg};color:#ffffff;
+                display:inline-flex;align-items:center;justify-content:center;
+                font-size:${isSelected || isDest ? '10.5px' : '9.5px'};
+                font-weight:900;line-height:1;
+              ">${stop.seq ?? index + 1}</span>
+              <span data-2d-stop-name style="
+                font-size:${isSelected || isDest ? '11px' : '10px'};
+                font-weight:800;line-height:1.15;
+                max-width:136px;overflow:hidden;text-overflow:ellipsis;
+              ">${escapeHtml(shortLabel)}</span>
+            </div>
           </div>
         `,
       });
@@ -506,7 +531,36 @@ export function TransitMap({
       });
 
       marker.addTo(group);
+      labelRefs.push({
+        marker,
+        idx: index,
+        alwaysShowName: isSelected || isDest || isStart || isEnd,
+      });
     });
+
+    const sync2DStopNames = () => {
+      const m = mapRef.current;
+      if (!m) return;
+      const z = m.getZoom();
+      const step = isRailOrFerry ? (z >= 11.5 ? 1 : 2) : z >= 13.5 ? 1 : z >= 12.5 ? 2 : z >= 11.5 ? 4 : 999;
+      for (const item of labelRefs) {
+        const el = item.marker.getElement();
+        const nameEl = el?.querySelector('[data-2d-stop-name]') as HTMLElement | null;
+        const pillEl = el?.querySelector('[data-2d-stop-pill]') as HTMLElement | null;
+        if (nameEl) {
+          const show = item.alwaysShowName || item.idx % step === 0;
+          nameEl.style.display = show ? 'inline-block' : 'none';
+          if (pillEl) pillEl.style.padding = show ? '1.5px 7px 1.5px 2px' : '1.5px';
+        }
+      }
+    };
+
+    sync2DStopNames();
+    const mInstance = mapRef.current;
+    mInstance?.on('zoomend', sync2DStopNames);
+    return () => {
+      mInstance?.off('zoomend', sync2DStopNames);
+    };
   }, [
     routeDetail,
     routeDynamics,

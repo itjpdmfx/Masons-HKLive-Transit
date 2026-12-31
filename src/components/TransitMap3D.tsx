@@ -176,6 +176,13 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function cleanStopSignName(raw: string): string {
+  return raw
+    .replace(/\s*\([A-Z]{1,4}\d{1,4}[A-Z]?\)\s*$/i, '')
+    .replace(/\s*\[[A-Z0-9]+\]\s*$/i, '')
+    .trim();
+}
+
 function createRouteShieldImage(
   fill: string,
   border: string,
@@ -683,6 +690,29 @@ export function TransitMap3D({
         });
       }
 
+      if (!map.getLayer('mtr-net-station-labels-layer')) {
+        map.addLayer({
+          id: 'mtr-net-station-labels-layer',
+          type: 'symbol',
+          source: 'mtr-network-stations',
+          minzoom: 12.6,
+          layout: {
+            'text-field': ['get', 'label'],
+            'text-font': ['Noto Sans Bold'],
+            'text-size': ['interpolate', ['linear'], ['zoom'], 12.6, 10, 15, 11.5],
+            'text-variable-anchor': ['top', 'bottom', 'left', 'right'],
+            'text-radial-offset': 0.68,
+            'text-padding': 3,
+          },
+          paint: {
+            'text-color': isDark ? '#e2e8f0' : '#0f172a',
+            'text-halo-color': isDark ? '#080e1a' : '#ffffff',
+            'text-halo-width': 1.5,
+            'text-opacity': ['coalesce', ['get', 'labelOpacity'], 0.9],
+          },
+        });
+      }
+
       // Strategic / Major Roads Traffic Detectors
       if (!map.getLayer('traffic-detectors-layer')) {
         map.addLayer({
@@ -919,13 +949,15 @@ export function TransitMap3D({
         }
       });
 
-      map.on('click', 'mtr-net-stations-layer', (e: maplibregl.MapLayerMouseEvent) => {
+      const handleMtrClick = (e: maplibregl.MapLayerMouseEvent) => {
         const f = e.features?.[0];
         if (!f?.properties) return;
         const code = String(f.properties.code || '');
         const line = String(f.properties.primaryLine || '');
         if (code && line) onSelectMtrRef.current(code, line);
-      });
+      };
+      map.on('click', 'mtr-net-stations-layer', handleMtrClick);
+      map.on('click', 'mtr-net-station-labels-layer', handleMtrClick);
 
       map.on('mouseenter', 'mtr-net-stations-layer', () => {
         map.getCanvas().style.cursor = 'pointer';
@@ -1102,21 +1134,27 @@ export function TransitMap3D({
       }
     }
 
-    const stationFeatures: GeoJSON.Feature[] = mtrNetwork.stations.map((st) => ({
-      type: 'Feature',
-      properties: {
-        code: st.code,
-        primaryLine: st.lines[0] || 'TWL',
-        color: mtrNetwork.lines.find((l) => l.code === st.lines[0])?.color ?? '#AC2E44',
-        radius: st.lines.length > 1 ? (dimmed ? 4 : 5.5) : dimmed ? 3 : 4,
-        opacity: dimmed ? 0.35 : 0.92,
-      },
-      geometry: { type: 'Point', coordinates: [st.lng, st.lat] },
-    }));
+    const activeMtrCode = routeDetail?.route.mode === 'MTR' ? routeDetail.route.route : null;
+    const stationFeatures: GeoJSON.Feature[] = mtrNetwork.stations.map((st) => {
+      const onActiveLine = activeMtrCode ? st.lines.includes(activeMtrCode) : false;
+      return {
+        type: 'Feature',
+        properties: {
+          code: st.code,
+          primaryLine: st.lines[0] || 'TWL',
+          label: onActiveLine ? '' : pickLang(lang, st.nameTc, st.nameSc, st.nameEn),
+          color: mtrNetwork.lines.find((l) => l.code === st.lines[0])?.color ?? '#AC2E44',
+          radius: st.lines.length > 1 ? (dimmed ? 4 : 5.5) : dimmed ? 3 : 4,
+          opacity: dimmed ? 0.35 : 0.92,
+          labelOpacity: dimmed ? 0.42 : 0.92,
+        },
+        geometry: { type: 'Point', coordinates: [st.lng, st.lat] },
+      };
+    });
 
     lineSrc.setData({ type: 'FeatureCollection', features: lineFeatures });
     stSrc.setData({ type: 'FeatureCollection', features: stationFeatures });
-  }, [mtrNetwork, showMtrNetwork, routeDetail, styleLoaded]);
+  }, [mtrNetwork, showMtrNetwork, routeDetail, lang, styleLoaded]);
 
   // Update Strategic Traffic Detectors layer
   useEffect(() => {
@@ -1279,45 +1317,147 @@ export function TransitMap3D({
     ribbonSrc.setData({ type: 'FeatureCollection', features: ribbonFeatures });
     pillarSrc.setData({ type: 'FeatureCollection', features: pillarFeatures });
 
-    // Interactive numbered floating stop markers
+    // Interactive 3D Pole-Top Signboards (# + Stop/Station Name perched atop every 3D pole across ALL transport modes!)
+    const poleEntries: {
+      marker: maplibregl.Marker;
+      nameSpan: HTMLElement | null;
+      lat: number;
+      poleHeight: number;
+      idx: number;
+      alwaysShowName: boolean;
+    }[] = [];
+
+    const isRailOrFerry = route.mode === 'MTR' || route.mode === 'LRT' || route.mode === 'FERRY';
+
     stops.forEach((st, idx) => {
       const isSel = selectedStop?.stopId === st.stopId && selectedStop?.mode === st.mode;
       const isDest = destinationStop?.stopId === st.stopId && destinationStop?.mode === st.mode;
       const isStart = idx === 0;
       const isEnd = idx === stops.length - 1;
+      const isTerminal = isStart || isEnd;
+      const poleHeight = isSel || isDest ? 120 : isTerminal ? 85 : 52;
 
-      const el = document.createElement('div');
-      const size = isSel || isDest ? 28 : isStart || isEnd ? 24 : 18;
-      const bg = isSel
+      const fullLabel = pickLang(lang, st.nameTc, st.nameSc, st.nameEn);
+      const shortLabel = cleanStopSignName(fullLabel);
+      const seqNum = String(st.seq ?? idx + 1);
+
+      const pillBg = isSel
         ? '#0284c7'
         : isDest
           ? '#7c3aed'
+          : darkMode
+            ? 'rgba(15, 23, 42, 0.93)'
+            : 'rgba(255, 255, 255, 0.96)';
+      const pillTxt = isSel || isDest ? '#ffffff' : darkMode ? '#f8fafc' : '#0f172a';
+      const borderCol = isSel || isDest ? '#ffffff' : isStart ? '#10b981' : routeColor;
+      const numBg = isSel
+        ? '#0369a1'
+        : isDest
+          ? '#5b21b6'
           : isStart
             ? '#059669'
-            : isEnd
-              ? '#0f172a'
-              : darkMode
-                ? '#0f172a'
-                : '#ffffff';
-      const txtCol = isSel || isDest || isStart || isEnd ? '#ffffff' : darkMode ? '#f8fafc' : '#0f172a';
-      el.style.cssText = `
-        width:${size}px;height:${size}px;border-radius:9999px;
-        background:${bg};color:${txtCol};
-        border:2.5px solid ${isSel || isDest ? '#ffffff' : routeColor};
-        box-shadow:0 4px 12px rgba(15,23,42,0.4);
-        display:flex;align-items:center;justify-content:center;
-        font-size:${isSel || isDest ? '11px' : '9.5px'};font-weight:800;cursor:pointer;
+            : routeColor;
+
+      const el = document.createElement('div');
+      el.style.zIndex = String(isSel || isDest ? 45 : isTerminal ? 28 : 15);
+      el.style.cursor = 'pointer';
+      el.innerHTML = `
+        <div style="display:flex;flex-direction:column;align-items:center;user-select:none;">
+          <div style="
+            display:inline-flex;align-items:center;gap:4px;
+            background:${pillBg};color:${pillTxt};
+            border:${isSel || isDest ? '2px' : '1.5px'} solid ${borderCol};
+            border-radius:9999px;padding:2px 7px 2px 3px;
+            box-shadow:0 6px 16px rgba(2,6,23,0.48);
+            backdrop-filter:blur(6px);
+            white-space:nowrap;
+          ">
+            <span style="
+              min-width:${isSel || isDest ? '19px' : '17px'};
+              height:${isSel || isDest ? '19px' : '17px'};
+              padding:0 4px;
+              border-radius:9999px;
+              background:${numBg};color:#ffffff;
+              display:inline-flex;align-items:center;justify-content:center;
+              font-size:${isSel || isDest ? '10.5px' : '9.5px'};
+              font-weight:900;line-height:1;
+            ">${escapeHtml(seqNum)}</span>
+            <span data-stop-name style="
+              font-size:${isSel || isDest ? '11.5px' : '10.5px'};
+              font-weight:800;line-height:1.2;
+              max-width:146px;overflow:hidden;text-overflow:ellipsis;
+            ">${escapeHtml(shortLabel)}</span>
+          </div>
+          <span style="
+            width:0;height:0;
+            border-left:4px solid transparent;
+            border-right:4px solid transparent;
+            border-top:5px solid ${borderCol};
+            margin-top:-0.5px;
+          "></span>
+        </div>
       `;
-      el.textContent = String(st.seq ?? idx + 1);
-      el.title = `#${st.seq ?? idx + 1} ${pickLang(lang, st.nameTc, st.nameSc, st.nameEn)}`;
+      el.title = `#${seqNum} ${fullLabel}`;
       el.addEventListener('click', (ev) => {
         ev.stopPropagation();
         onSelectStop(st);
       });
 
-      const marker = new maplibregl.Marker({ element: el }).setLngLat([st.lng, st.lat]).addTo(map);
+      const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
+        .setLngLat([st.lng, st.lat])
+        .addTo(map);
       stopMarkersRef.current.push(marker);
+      poleEntries.push({
+        marker,
+        nameSpan: el.querySelector('[data-stop-name]') as HTMLElement | null,
+        lat: st.lat,
+        poleHeight,
+        idx,
+        alwaysShowName: isSel || isDest || isTerminal,
+      });
     });
+
+    // Keep every signboard perched cleanly on top of its 3D pole across zoom & pitch,
+    // and adaptively declutter intermediate stop names only when zoomed far out on dense 30+ stop bus routes
+    const updatePoleSignboards = () => {
+      const zoom = map.getZoom();
+      const pitchRad = (map.getPitch() * Math.PI) / 180;
+      const step = isRailOrFerry
+        ? zoom >= 11.3
+          ? 1
+          : 2
+        : zoom >= 13.3
+          ? 1
+          : zoom >= 12.3
+            ? 2
+            : zoom >= 11.5
+              ? 4
+              : 999;
+
+      for (const entry of poleEntries) {
+        const mpp = metersPerPixel(entry.lat, zoom);
+        const lift = (entry.poleHeight / mpp) * Math.sin(pitchRad) + 2;
+        entry.marker.setOffset([0, -Math.min(lift, 260)]);
+
+        if (entry.nameSpan) {
+          const showName = entry.alwaysShowName || entry.idx % step === 0;
+          entry.nameSpan.style.display = showName ? 'inline-block' : 'none';
+          const pill = entry.nameSpan.parentElement;
+          if (pill) {
+            pill.style.padding = showName ? '2px 7px 2px 3px' : '2px';
+          }
+        }
+      }
+    };
+
+    updatePoleSignboards();
+    map.on('zoom', updatePoleSignboards);
+    map.on('pitch', updatePoleSignboards);
+
+    return () => {
+      map.off('zoom', updatePoleSignboards);
+      map.off('pitch', updatePoleSignboards);
+    };
   }, [
     routeDetail,
     routeDynamics,
