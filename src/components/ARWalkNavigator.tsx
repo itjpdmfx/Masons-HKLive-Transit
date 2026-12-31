@@ -52,6 +52,10 @@ export interface ARWalkNavigatorProps {
     nearestMtrNameTc?: string;
     nearestMtrNameEn?: string;
     nearestMtrDistMeters?: number;
+    nearestExitRef?: string;
+    nearestExitLandmarkTc?: string;
+    nearestExitLandmarkEn?: string;
+    nearestExitAccessible?: boolean;
     addressTc?: string;
     addressEn?: string;
   } | null;
@@ -1149,13 +1153,32 @@ export function ARWalkNavigator({
     let mtrTip: string | null = null;
     if (placeHint?.nearestMtrNameTc) {
       const mtrName = lang === 'en' ? placeHint.nearestMtrNameEn : placeHint.nearestMtrNameTc;
+      const exitRefTxt = placeHint.nearestExitRef
+        ? lang === 'en'
+          ? ` Exit ${placeHint.nearestExitRef}${placeHint.nearestExitAccessible ? '♿' : ''}`
+          : ` ${placeHint.nearestExitRef} 出口${placeHint.nearestExitAccessible ? '♿' : ''}`
+        : '';
+      const exitLmTxt =
+        lang === 'en'
+          ? placeHint.nearestExitLandmarkEn
+            ? ` (${placeHint.nearestExitLandmarkEn})`
+            : ''
+          : placeHint.nearestExitLandmarkTc
+            ? `（${placeHint.nearestExitLandmarkTc}）`
+            : '';
+      const distTxt =
+        placeHint.nearestMtrDistMeters !== undefined
+          ? lang === 'en'
+            ? ` · ${placeHint.nearestMtrDistMeters}m`
+            : ` · 約 ${placeHint.nearestMtrDistMeters}m`
+          : '';
       mtrTip = barrierFree
         ? lang === 'en'
-          ? `Nearest MTR: ${mtrName} (${placeHint.nearestMtrDistMeters}m) · Step-Free mode active (follow ♿ Lift & ramp crossings).`
-          : `最近港鐵站：${mtrName}站（約 ${placeHint.nearestMtrDistMeters}m）· 已開啟 ♿ 無障礙步速估算，請留意升降機及斜道過路處。`
+          ? `Nearest MTR: ${mtrName}${exitRefTxt}${exitLmTxt}${distTxt} · Step-Free mode active (follow ♿ Lift & ramp crossings).`
+          : `港鐵出口指引：${mtrName}站${exitRefTxt}${exitLmTxt}${distTxt} · 已開啟 ♿ 無障礙步速估算，請留意升降機及斜道過路處。`
         : lang === 'en'
-          ? `Nearest MTR: ${mtrName} (${placeHint.nearestMtrDistMeters}m) — follow the glowing AR sidewalk arrows straight to the entrance.`
-          : `最近港鐵站：${mtrName}站（約 ${placeHint.nearestMtrDistMeters}m）· 請跟隨畫面地面發光箭咀直達目的地門口。`;
+          ? `Nearest MTR: ${mtrName}${exitRefTxt}${exitLmTxt}${distTxt} — follow the glowing yellow AR sidewalk dots straight to the entrance.`
+          : `港鐵出口指引：${mtrName}站${exitRefTxt}${exitLmTxt}${distTxt} · 請跟隨地面黃色虛線與箭咀直達。`;
     } else if (target.mode === 'MTR') {
       const approachDir = cardinalLabel((brg + 180) % 360, lang);
       mtrTip = barrierFree

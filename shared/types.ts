@@ -290,6 +290,18 @@ export interface WalkRouteResponse {
   crossings?: PedestrianCrossingPoint[];
 }
 
+export interface MtrExitItem {
+  id: string;
+  stationCode: string;
+  ref: string;
+  landmarkTc: string;
+  landmarkSc: string;
+  landmarkEn: string;
+  lat: number;
+  lng: number;
+  accessible: boolean;
+}
+
 export interface HkPlaceDestination {
   id: string;
   nameTc: string;
@@ -303,6 +315,9 @@ export interface HkPlaceDestination {
   nearestMtrNameEn?: string;
   nearestMtrDistMeters?: number;
   nearestMtrPrimaryLine?: string;
+  nearestExitRef?: string;
+  nearestExitLandmarkTc?: string;
+  nearestExitLandmarkEn?: string;
 }
 
 

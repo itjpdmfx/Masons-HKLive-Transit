@@ -23,6 +23,7 @@ import type {
   FirebaseClientConfig,
   HkPlaceDestination,
   Language,
+  MtrExitItem,
   RouteDetailResponse,
   RouteLiveDynamicsResponse,
   SearchResponse,
@@ -93,6 +94,10 @@ export default function App() {
     nearestMtrNameTc?: string;
     nearestMtrNameEn?: string;
     nearestMtrDistMeters?: number;
+    nearestExitRef?: string;
+    nearestExitLandmarkTc?: string;
+    nearestExitLandmarkEn?: string;
+    nearestExitAccessible?: boolean;
     addressTc?: string;
     addressEn?: string;
   } | null>(null);
@@ -545,6 +550,9 @@ export default function App() {
         nearestMtrNameTc: place.nearestMtrNameTc,
         nearestMtrNameEn: place.nearestMtrNameEn,
         nearestMtrDistMeters: place.nearestMtrDistMeters,
+        nearestExitRef: place.nearestExitRef,
+        nearestExitLandmarkTc: place.nearestExitLandmarkTc,
+        nearestExitLandmarkEn: place.nearestExitLandmarkEn,
         addressTc: place.addressTc,
         addressEn: place.addressEn,
       });
@@ -579,6 +587,77 @@ export default function App() {
       }
     },
     [isDesktop, userPosition, lang, setFollowMe, startTracking, showToast],
+  );
+
+  const handleFocusMtrExit = useCallback(
+    (exit: MtrExitItem) => {
+      setFollowMe(false);
+      setFocusPoint({ lat: exit.lat, lng: exit.lng, zoom: 16.7, ts: Date.now() });
+      if (!isDesktop) setSheetSnap('peek');
+    },
+    [isDesktop, setFollowMe],
+  );
+
+  const handleNavigateToMtrExit = useCallback(
+    (exit: MtrExitItem, openAr: boolean) => {
+      const st = mtrNetwork?.stations.find((s) => s.code === exit.stationCode);
+      const stTc = st?.nameTc || exit.stationCode;
+      const stSc = st?.nameSc || stTc;
+      const stEn = st?.nameEn || exit.stationCode;
+      const syntheticExitTarget: UnifiedStop = {
+        id: `MTR_EXIT:${exit.id}`,
+        stopId: exit.stationCode,
+        mode: 'MTR',
+        nameTc: `${stTc}站 ${exit.ref} 出口${exit.landmarkTc ? ` (${exit.landmarkTc})` : ''}`,
+        nameSc: `${stSc}站 ${exit.ref} 出口${exit.landmarkSc ? ` (${exit.landmarkSc})` : ''}`,
+        nameEn: `${stEn} Exit ${exit.ref}${exit.landmarkEn ? ` (${exit.landmarkEn})` : ''}`,
+        lat: exit.lat,
+        lng: exit.lng,
+      };
+      setActivePlaceHint({
+        nearestMtrNameTc: stTc,
+        nearestMtrNameEn: stEn,
+        nearestExitRef: exit.ref,
+        nearestExitLandmarkTc: exit.landmarkTc || undefined,
+        nearestExitLandmarkEn: exit.landmarkEn || undefined,
+        nearestExitAccessible: exit.accessible,
+      });
+      setWalkTarget(syntheticExitTarget);
+      if (!isDesktop) setSheetSnap('peek');
+
+      if (userPosition) {
+        setFocusPoint({
+          lat: (userPosition.lat + exit.lat) / 2,
+          lng: (userPosition.lng + exit.lng) / 2,
+          zoom: 16.4,
+          ts: Date.now(),
+        });
+        setFollowMe(false);
+      } else {
+        setFocusPoint({ lat: exit.lat, lng: exit.lng, zoom: 16.6, ts: Date.now() });
+        void startTracking((pos) => {
+          setFocusPoint({
+            lat: (pos.lat + exit.lat) / 2,
+            lng: (pos.lng + exit.lng) / 2,
+            zoom: 16.4,
+            ts: Date.now(),
+          });
+          setFollowMe(false);
+        });
+      }
+
+      if (openAr) {
+        setArOpen(true);
+      } else {
+        const exitLabel =
+          lang === 'en' ? syntheticExitTarget.nameEn : syntheticExitTarget.nameTc;
+        showToast(
+          `開始步行導航至 ${exitLabel}`,
+          '已規劃行人路黃色虛線與過路處指示',
+        );
+      }
+    },
+    [mtrNetwork, isDesktop, userPosition, lang, setFollowMe, startTracking, showToast],
   );
 
   const handlePickManualLocation = useCallback(
@@ -767,6 +846,7 @@ export default function App() {
             isDesktop={isDesktop}
             onSelectStop={handleSelectStop}
             onSelectMtrStation={handleSelectMtrStationFromMap}
+            onNavigateMtrExit={handleNavigateToMtrExit}
           />
         ) : (
           <TransitMap
@@ -794,6 +874,7 @@ export default function App() {
             isDesktop={isDesktop}
             onSelectStop={handleSelectStop}
             onSelectMtrStation={handleSelectMtrStationFromMap}
+            onNavigateMtrExit={handleNavigateToMtrExit}
           />
         )}
       </Suspense>
@@ -896,6 +977,9 @@ export default function App() {
             onClearSelection={handleClearSelection}
             onCreateAlert={handleCreateAlert}
             hasAlertForCurrent={hasAlertForCurrent}
+            mtrExits={mtrNetwork?.exits}
+            onFocusMtrExit={handleFocusMtrExit}
+            onNavigateMtrExit={handleNavigateToMtrExit}
           />
         </aside>
       )}

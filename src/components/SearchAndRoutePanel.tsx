@@ -25,6 +25,7 @@ import type {
   HkPlaceDestination,
   Language,
   LiveUserPosition,
+  MtrExitItem,
   RouteDetailResponse,
   RouteLiveDynamicsResponse,
   SearchResponse,
@@ -83,6 +84,9 @@ interface SearchAndRoutePanelProps {
   onClearSelection: () => void;
   onCreateAlert: (thresholdMinutes: number) => Promise<void>;
   hasAlertForCurrent: boolean;
+  mtrExits?: MtrExitItem[];
+  onFocusMtrExit?: (exit: MtrExitItem) => void;
+  onNavigateMtrExit?: (exit: MtrExitItem, openAr: boolean) => void;
 }
 
 const MODE_OPTIONS: (TransportMode | 'ALL')[] = ['ALL', 'KMB', 'CTB', 'MTR', 'LRT', 'GMB', 'FERRY'];
@@ -110,6 +114,99 @@ function ModeIcon({ mode, className = 'w-3.5 h-3.5' }: { mode: TransportMode; cl
   if (mode === 'MTR' || mode === 'LRT') return <TrainFront className={className} />;
   if (mode === 'FERRY') return <Ship className={className} />;
   return <Bus className={className} />;
+}
+
+function MtrStationExitsDirectory({
+  stationCode,
+  lang,
+  mtrExits = [],
+  onFocusMtrExit,
+  onNavigateMtrExit,
+}: {
+  stationCode: string;
+  lang: Language;
+  mtrExits?: MtrExitItem[];
+  onFocusMtrExit?: (exit: MtrExitItem) => void;
+  onNavigateMtrExit?: (exit: MtrExitItem, openAr: boolean) => void;
+}) {
+  const exits = mtrExits.filter((ex) => ex.stationCode === stationCode);
+  if (exits.length === 0) return null;
+
+  return (
+    <div className="rounded-xl bg-white dark:bg-slate-900 border border-emerald-500/35 dark:border-emerald-500/30 shadow-sm overflow-hidden">
+      <div className="px-3 py-2 bg-emerald-950/90 text-white flex items-center justify-between gap-2 border-b border-emerald-500/25">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="inline-flex items-center justify-center px-1.5 py-0.5 rounded bg-[#065f46] border border-[#facc15] text-[#fefce8] text-[10px] font-black shrink-0">
+            EXIT
+          </span>
+          <span className="text-xs font-extrabold truncate">
+            {lang === 'en'
+              ? `Station Exits & Landmarks (${exits.length})`
+              : lang === 'zh-CN'
+                ? `港铁站出入口及地标 (${exits.length})`
+                : `港鐵站出入口及地標 (${exits.length})`}
+          </span>
+        </div>
+        <span className="text-[10px] text-emerald-200/85 shrink-0">
+          {lang === 'en' ? 'Tap to locate on 3D Map' : '點選聚焦 3D 地圖'}
+        </span>
+      </div>
+
+      <div className="p-2 max-h-[210px] overflow-y-auto custom-scroll grid grid-cols-1 gap-1.5">
+        {exits.map((ex) => {
+          const lm = pickLang(lang, ex.landmarkTc, ex.landmarkSc, ex.landmarkEn);
+          return (
+            <div
+              key={ex.id}
+              className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/75 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/35 border border-slate-200/70 dark:border-slate-700/70 transition"
+            >
+              <button
+                type="button"
+                onClick={() => onFocusMtrExit?.(ex)}
+                className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                title={lang === 'en' ? 'Locate exit on 3D map' : '在 3D 地圖聚焦此出口及地標'}
+              >
+                <span className="min-w-[36px] px-1.5 py-0.5 rounded-md bg-[#065f46] border border-[#facc15] text-[#fefce8] text-[11px] font-black text-center shrink-0 shadow-xs">
+                  {ex.ref}
+                  {ex.accessible ? '♿' : ''}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                    {lm || (lang === 'en' ? `Exit ${ex.ref} Street Entrance` : `${ex.ref} 出口地面出入口`)}
+                  </div>
+                  {lang !== 'en' && ex.landmarkEn && (
+                    <div className="text-[10px] text-slate-400 dark:text-slate-400 truncate">
+                      {ex.landmarkEn}
+                    </div>
+                  )}
+                </div>
+              </button>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onNavigateMtrExit?.(ex, false)}
+                  className="p-1.5 rounded-md bg-sky-500/15 text-sky-600 dark:text-sky-300 hover:bg-sky-500 hover:text-white transition cursor-pointer"
+                  title={lang === 'en' ? `Walk to Exit ${ex.ref}` : `步行導航至 ${ex.ref} 出口`}
+                >
+                  <Footprints className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigateMtrExit?.(ex, true)}
+                  className="px-1.5 py-1 rounded-md bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500 hover:text-slate-950 text-[10px] font-black inline-flex items-center gap-0.5 transition cursor-pointer"
+                  title={lang === 'en' ? `AR Guide to Exit ${ex.ref}` : `AR 實景導航至 ${ex.ref} 出口`}
+                >
+                  <Camera className="w-3 h-3" />
+                  <span>AR</span>
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 export function SearchAndRoutePanel({
@@ -150,6 +247,9 @@ export function SearchAndRoutePanel({
   onClearSelection,
   onCreateAlert,
   hasAlertForCurrent,
+  mtrExits = [],
+  onFocusMtrExit,
+  onNavigateMtrExit,
 }: SearchAndRoutePanelProps) {
   const t = UI_TEXT[lang];
   const [alertMenuOpen, setAlertMenuOpen] = useState(false);
@@ -499,6 +599,18 @@ export function SearchAndRoutePanel({
                   {t.selectStopHint}
                 </div>
               )}
+
+              {selectedStop?.mode === 'MTR' && (
+                <div className="mt-3">
+                  <MtrStationExitsDirectory
+                    stationCode={selectedStop.stopId}
+                    lang={lang}
+                    mtrExits={mtrExits}
+                    onFocusMtrExit={onFocusMtrExit}
+                    onNavigateMtrExit={onNavigateMtrExit}
+                  />
+                </div>
+              )}
             </div>
 
             {/* Interactive Stop Sequence Timeline with Inline Segment Speed & Live Vehicles */}
@@ -748,6 +860,16 @@ export function SearchAndRoutePanel({
         </div>
 
         <div className="flex-1 overflow-y-auto custom-scroll p-3.5 space-y-2.5">
+          {selectedStop.mode === 'MTR' && (
+            <MtrStationExitsDirectory
+              stationCode={selectedStop.stopId}
+              lang={lang}
+              mtrExits={mtrExits}
+              onFocusMtrExit={onFocusMtrExit}
+              onNavigateMtrExit={onNavigateMtrExit}
+            />
+          )}
+
           <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
             {t.allRoutesAtStop}
           </div>
@@ -1155,8 +1277,8 @@ export function SearchAndRoutePanel({
                         <div className="text-[10.5px] font-bold text-sky-600 dark:text-sky-400 mt-0.5 truncate">
                           🚇{' '}
                           {lang === 'en'
-                            ? `Near ${pl.nearestMtrNameEn} MTR (${pl.nearestMtrDistMeters}m)`
-                            : `最近港鐵：${pl.nearestMtrNameTc}站（約 ${pl.nearestMtrDistMeters}m）`}
+                            ? `Near ${pl.nearestMtrNameEn} MTR${pl.nearestExitRef ? ` Exit ${pl.nearestExitRef}` : ''}${pl.nearestExitLandmarkEn ? ` (${pl.nearestExitLandmarkEn})` : ''} · ${pl.nearestMtrDistMeters}m`
+                            : `最近港鐵：${pl.nearestMtrNameTc}站${pl.nearestExitRef ? ` ${pl.nearestExitRef} 出口` : ''}${pl.nearestExitLandmarkTc ? `（${pl.nearestExitLandmarkTc}）` : ''} · 約 ${pl.nearestMtrDistMeters}m`}
                         </div>
                       )}
                     </div>

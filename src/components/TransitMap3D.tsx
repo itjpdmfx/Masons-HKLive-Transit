@@ -102,6 +102,7 @@ import type {
   Language,
   LiveRouteVehicle,
   LiveUserPosition,
+  MtrExitItem,
   RouteDetailResponse,
   RouteLiveDynamicsResponse,
   SpeedCamera,
@@ -150,6 +151,7 @@ interface TransitMap3DProps {
   isDesktop: boolean;
   onSelectStop: (stop: UnifiedStop) => void;
   onSelectMtrStation: (stationCode: string, lineCode: string) => void;
+  onNavigateMtrExit?: (exit: MtrExitItem, openAr: boolean) => void;
 }
 
 const TRAFFIC_HEX: Record<TrafficLevel, string> = {
@@ -281,6 +283,7 @@ export function TransitMap3D({
   isDesktop,
   onSelectStop,
   onSelectMtrStation,
+  onNavigateMtrExit,
 }: TransitMap3DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -315,6 +318,10 @@ export function TransitMap3D({
   onDragRef.current = onUserMapDrag;
   const onSelectMtrRef = useRef(onSelectMtrStation);
   onSelectMtrRef.current = onSelectMtrStation;
+  const onNavigateExitRef = useRef(onNavigateMtrExit);
+  onNavigateExitRef.current = onNavigateMtrExit;
+  const mtrNetworkRef = useRef(mtrNetwork);
+  mtrNetworkRef.current = mtrNetwork;
   const langRef = useRef(lang);
   langRef.current = lang;
   const darkModeRef = useRef(darkMode);
@@ -384,6 +391,9 @@ export function TransitMap3D({
         },
         // Hiking trails (Wilson Trail W, MacLehose M, HK Trail H, Lantau L)
         { id: 'hk-trail-shield', fill: '#14532d', border: '#4ade80', outer: '#052e16' },
+        // Authentic Hong Kong MTR Station Exit Signage: MTR Deep Exit Green + Bright Gold-Yellow Rim
+        { id: 'hk-mtr-exit-shield', fill: '#065f46', border: '#fde047', outer: '#022c22' },
+        { id: 'hk-mtr-exit-shield-focus', fill: '#047857', border: '#fef08a', outer: '#022c22' },
       ];
       for (const def of shieldDefs) {
         if (map.hasImage(def.id)) map.removeImage(def.id);
@@ -650,6 +660,8 @@ export function TransitMap3D({
 
       addSourceSafe('mtr-network-lines');
       addSourceSafe('mtr-network-stations');
+      addSourceSafe('mtr-network-exit-links');
+      addSourceSafe('mtr-network-exits');
       addSourceSafe('traffic-detectors');
       addSourceSafe('route-ground-lines');
       addSourceSafe('route-3d-ribbons');
@@ -804,6 +816,99 @@ export function TransitMap3D({
             'fill-extrusion-height': ['get', 'height'],
             'fill-extrusion-opacity': 0.88,
             'fill-extrusion-vertical-gradient': true,
+          },
+        });
+      }
+
+      // D1. HONG KONG MTR STATION EXITS & LANDMARKS (Underground passage connectors + green/gold MTR Exit Landmark badges!)
+      if (!map.getLayer('mtr-net-exit-links-layer')) {
+        map.addLayer({
+          id: 'mtr-net-exit-links-layer',
+          type: 'line',
+          source: 'mtr-network-exit-links',
+          minzoom: 13.8,
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': ['case', ['boolean', ['get', 'focused'], false], '#34d399', '#10b981'],
+            'line-width': ['case', ['boolean', ['get', 'focused'], false], 2.2, 1.3],
+            'line-opacity': ['case', ['boolean', ['get', 'focused'], false], 0.78, 0.36],
+            'line-dasharray': [1.4, 1.6],
+          },
+        });
+      }
+
+      if (!map.getLayer('mtr-net-exits-dot-layer')) {
+        map.addLayer({
+          id: 'mtr-net-exits-dot-layer',
+          type: 'circle',
+          source: 'mtr-network-exits',
+          minzoom: 13.8,
+          paint: {
+            'circle-radius': ['case', ['boolean', ['get', 'focused'], false], 4.8, 3.6],
+            'circle-color': '#059669',
+            'circle-stroke-width': 1.6,
+            'circle-stroke-color': '#fde047',
+            'circle-opacity': ['step', ['zoom'], ['case', ['boolean', ['get', 'focused'], false], 0.95, 0], 14.1, 0.95],
+            'circle-stroke-opacity': ['step', ['zoom'], ['case', ['boolean', ['get', 'focused'], false], 0.95, 0], 14.1, 0.95],
+          },
+        });
+      }
+
+      if (!map.getLayer('mtr-net-exits-layer')) {
+        map.addLayer({
+          id: 'mtr-net-exits-layer',
+          type: 'symbol',
+          source: 'mtr-network-exits',
+          minzoom: 14.1,
+          filter: ['!', ['boolean', ['get', 'focused'], false]],
+          layout: {
+            'symbol-sort-key': ['get', 'sortKey'],
+            'icon-image': 'hk-mtr-exit-shield',
+            'icon-text-fit': 'both',
+            'icon-text-fit-padding': [2, 5, 2, 5],
+            'icon-rotation-alignment': 'viewport',
+            'text-field': ['step', ['zoom'], ['get', 'compactLabel'], 15.15, ['get', 'fullLabel']],
+            'text-font': ['Noto Sans Bold'],
+            'text-size': ['interpolate', ['linear'], ['zoom'], 14.1, 10, 16, 11.5],
+            'text-anchor': 'bottom',
+            'text-offset': [0, -0.45],
+            'text-rotation-alignment': 'viewport',
+            'text-padding': 3,
+          },
+          paint: {
+            'text-color': '#fefce8',
+            'text-halo-color': '#022c22',
+            'text-halo-width': 0.7,
+          },
+        });
+      }
+
+      if (!map.getLayer('mtr-net-exits-focused-layer')) {
+        map.addLayer({
+          id: 'mtr-net-exits-focused-layer',
+          type: 'symbol',
+          source: 'mtr-network-exits',
+          minzoom: 13.3,
+          filter: ['boolean', ['get', 'focused'], false],
+          layout: {
+            'symbol-sort-key': 0,
+            'icon-image': 'hk-mtr-exit-shield-focus',
+            'icon-text-fit': 'both',
+            'icon-text-fit-padding': [2.5, 5.5, 2.5, 5.5],
+            'icon-rotation-alignment': 'viewport',
+            'icon-allow-overlap': true,
+            'text-allow-overlap': true,
+            'text-field': ['step', ['zoom'], ['get', 'compactLabel'], 14.8, ['get', 'fullLabel']],
+            'text-font': ['Noto Sans Bold'],
+            'text-size': ['interpolate', ['linear'], ['zoom'], 13.3, 10.5, 16, 12],
+            'text-anchor': 'bottom',
+            'text-offset': [0, -0.5],
+            'text-rotation-alignment': 'viewport',
+          },
+          paint: {
+            'text-color': '#ffffff',
+            'text-halo-color': '#022c22',
+            'text-halo-width': 0.85,
           },
         });
       }
@@ -980,6 +1085,92 @@ export function TransitMap3D({
         map.getCanvas().style.cursor = pickModeRef.current ? 'crosshair' : '';
       });
 
+      const handleMtrExitClick = (e: maplibregl.MapLayerMouseEvent) => {
+        if (pickModeRef.current) return;
+        const f = e.features?.[0];
+        if (!f?.properties) return;
+        const exitId = String(f.properties.id || '');
+        const net = mtrNetworkRef.current;
+        const exitObj = net?.exits?.find((ex) => ex.id === exitId);
+        if (!exitObj) return;
+
+        const st = net?.stations.find((s) => s.code === exitObj.stationCode);
+        const curLang = langRef.current;
+        const stTitle = st ? pickLang(curLang, st.nameTc, st.nameSc, st.nameEn) : exitObj.stationCode;
+        const lmTitle = pickLang(curLang, exitObj.landmarkTc, exitObj.landmarkSc, exitObj.landmarkEn);
+        const exitBadge =
+          curLang === 'en' ? `Exit ${exitObj.ref}` : `${exitObj.ref} 出口`;
+        const accLabel = exitObj.accessible
+          ? curLang === 'en'
+            ? '♿ Barrier-Free Lift / Ramp'
+            : '♿ 設有無障礙升降機 / 斜道'
+          : '';
+
+        const wrap = document.createElement('div');
+        wrap.style.cssText = 'padding:10px 11px;font-family:inherit;color:#0f172a;min-width:210px;';
+        wrap.innerHTML = `
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span style="display:inline-flex;align-items:center;padding:2px 7px;border-radius:6px;background:#065f46;border:1.5px solid #facc15;color:#fefce8;font-size:11.5px;font-weight:900;">
+              ${escapeHtml(exitBadge)}
+            </span>
+            <span style="font-size:12px;font-weight:800;color:#0f172a;">
+              🚇 ${escapeHtml(stTitle)}${curLang === 'en' ? ' Station' : '站'}
+            </span>
+          </div>
+          ${
+            lmTitle
+              ? `<div style="margin-top:6px;font-size:12.5px;font-weight:800;color:#065f46;line-height:1.35;">📍 ${escapeHtml(lmTitle)}</div>`
+              : ''
+          }
+          ${
+            exitObj.landmarkEn && curLang !== 'en'
+              ? `<div style="margin-top:1px;font-size:10.5px;color:#64748b;line-height:1.25;">${escapeHtml(exitObj.landmarkEn)}</div>`
+              : ''
+          }
+          ${
+            accLabel
+              ? `<div style="margin-top:5px;font-size:10.5px;font-weight:700;color:#0284c7;">${escapeHtml(accLabel)}</div>`
+              : ''
+          }
+          <div style="margin-top:8px;display:flex;gap:6px;">
+            <button type="button" data-exit-walk style="flex:1;padding:5px 8px;border-radius:8px;background:#0284c7;color:#ffffff;font-size:11px;font-weight:800;border:none;cursor:pointer;">
+              🚶 ${curLang === 'en' ? 'Walk Here' : '步行至此出口'}
+            </button>
+            <button type="button" data-exit-ar style="flex:1;padding:5px 8px;border-radius:8px;background:#10b981;color:#022c22;font-size:11px;font-weight:900;border:none;cursor:pointer;">
+              📷 ${curLang === 'en' ? 'AR Guide' : 'AR 實景'}
+            </button>
+          </div>
+        `;
+        wrap.querySelector('[data-exit-walk]')?.addEventListener('click', () => {
+          popupRef.current?.remove();
+          onNavigateExitRef.current?.(exitObj, false);
+        });
+        wrap.querySelector('[data-exit-ar]')?.addEventListener('click', () => {
+          popupRef.current?.remove();
+          onNavigateExitRef.current?.(exitObj, true);
+        });
+
+        popupRef.current?.remove();
+        popupRef.current = new maplibregl.Popup({ closeButton: true, maxWidth: '268px', offset: 12 })
+          .setLngLat([exitObj.lng, exitObj.lat])
+          .setDOMContent(wrap)
+          .addTo(map);
+      };
+
+      for (const exitLayerId of [
+        'mtr-net-exits-layer',
+        'mtr-net-exits-focused-layer',
+        'mtr-net-exits-dot-layer',
+      ]) {
+        map.on('click', exitLayerId, handleMtrExitClick);
+        map.on('mouseenter', exitLayerId, () => {
+          map.getCanvas().style.cursor = 'pointer';
+        });
+        map.on('mouseleave', exitLayerId, () => {
+          map.getCanvas().style.cursor = pickModeRef.current ? 'crosshair' : '';
+        });
+      }
+
       map.on('click', 'traffic-detectors-layer', (e: maplibregl.MapLayerMouseEvent) => {
         const f = e.features?.[0];
         if (!f?.properties) return;
@@ -1098,11 +1289,15 @@ export function TransitMap3D({
     if (!map || !styleLoaded) return;
     const lineSrc = map.getSource('mtr-network-lines') as maplibregl.GeoJSONSource | undefined;
     const stSrc = map.getSource('mtr-network-stations') as maplibregl.GeoJSONSource | undefined;
+    const exitLinkSrc = map.getSource('mtr-network-exit-links') as maplibregl.GeoJSONSource | undefined;
+    const exitSrc = map.getSource('mtr-network-exits') as maplibregl.GeoJSONSource | undefined;
     if (!lineSrc || !stSrc) return;
 
     if (!showMtrNetwork || !mtrNetwork) {
       lineSrc.setData(EMPTY_FC);
       stSrc.setData(EMPTY_FC);
+      exitLinkSrc?.setData(EMPTY_FC);
+      exitSrc?.setData(EMPTY_FC);
       return;
     }
 
@@ -1168,7 +1363,78 @@ export function TransitMap3D({
 
     lineSrc.setData({ type: 'FeatureCollection', features: lineFeatures });
     stSrc.setData({ type: 'FeatureCollection', features: stationFeatures });
-  }, [mtrNetwork, showMtrNetwork, routeDetail, lang, styleLoaded]);
+
+    // Build MTR Station Exits + Landmarks & Underground Concourse Connectors
+    if (exitSrc && exitLinkSrc) {
+      const stByCode = new Map(mtrNetwork.stations.map((s) => [s.code, s]));
+      const focusedStationCode = selectedStop?.mode === 'MTR' ? selectedStop.stopId : null;
+      const exitFeatures: GeoJSON.Feature[] = [];
+      const linkFeatures: GeoJSON.Feature[] = [];
+
+      for (const ex of mtrNetwork.exits ?? []) {
+        const st = stByCode.get(ex.stationCode);
+        const focused = focusedStationCode === ex.stationCode;
+        const lm = pickLang(lang, ex.landmarkTc, ex.landmarkSc, ex.landmarkEn);
+        const acc = ex.accessible ? '♿' : '';
+        const stName = st ? pickLang(lang, st.nameTc, st.nameSc, st.nameEn) : ex.stationCode;
+
+        let compactLabel: string;
+        let fullLabel: string;
+        if (lm) {
+          const shortLm =
+            lang === 'en'
+              ? lm.length > 16
+                ? `${lm.slice(0, 15)}…`
+                : lm
+              : lm.length > 8
+                ? `${lm.slice(0, 8)}…`
+                : lm;
+          compactLabel = `${ex.ref}${acc} ${shortLm}`;
+          fullLabel =
+            lang === 'en'
+              ? `Exit ${ex.ref}${acc} · ${lm}`
+              : `${ex.ref}出口${acc} · ${lm}`;
+        } else {
+          compactLabel = lang === 'en' ? `Exit ${ex.ref}${acc}` : `${ex.ref}出口${acc}`;
+          fullLabel =
+            lang === 'en'
+              ? `${stName} Exit ${ex.ref}${acc}`
+              : `${stName} ${ex.ref}出口${acc}`;
+        }
+
+        exitFeatures.push({
+          type: 'Feature',
+          properties: {
+            id: ex.id,
+            stationCode: ex.stationCode,
+            ref: ex.ref,
+            focused,
+            compactLabel,
+            fullLabel,
+            sortKey: focused ? 0 : lm ? 1 : 5,
+          },
+          geometry: { type: 'Point', coordinates: [ex.lng, ex.lat] },
+        });
+
+        if (st) {
+          linkFeatures.push({
+            type: 'Feature',
+            properties: { focused },
+            geometry: {
+              type: 'LineString',
+              coordinates: [
+                [st.lng, st.lat],
+                [ex.lng, ex.lat],
+              ],
+            },
+          });
+        }
+      }
+
+      exitLinkSrc.setData({ type: 'FeatureCollection', features: linkFeatures });
+      exitSrc.setData({ type: 'FeatureCollection', features: exitFeatures });
+    }
+  }, [mtrNetwork, showMtrNetwork, routeDetail, selectedStop, lang, styleLoaded]);
 
   // Update Strategic Traffic Detectors layer
   useEffect(() => {

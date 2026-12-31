@@ -6,6 +6,7 @@ import type {
   Language,
   LiveRouteVehicle,
   LiveUserPosition,
+  MtrExitItem,
   RouteDetailResponse,
   RouteLiveDynamicsResponse,
   SpeedCamera,
@@ -45,6 +46,7 @@ interface TransitMapProps {
   isDesktop: boolean;
   onSelectStop: (stop: UnifiedStop) => void;
   onSelectMtrStation: (stationCode: string, lineCode: string) => void;
+  onNavigateMtrExit?: (exit: MtrExitItem, openAr: boolean) => void;
 }
 
 const TRAFFIC_HEX: Record<TrafficLevel, string> = {
@@ -136,12 +138,14 @@ export function TransitMap({
   isDesktop,
   onSelectStop,
   onSelectMtrStation,
+  onNavigateMtrExit,
 }: TransitMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const baseTileGroupRef = useRef<L.LayerGroup | null>(null);
 
   const mtrLayerRef = useRef<L.LayerGroup | null>(null);
+  const mtrExitLayerRef = useRef<L.LayerGroup | null>(null);
   const routeLayerRef = useRef<L.LayerGroup | null>(null);
   const vehicleLayerRef = useRef<L.LayerGroup | null>(null);
   const standaloneStopLayerRef = useRef<L.LayerGroup | null>(null);
@@ -176,6 +180,7 @@ export function TransitMap({
 
     baseTileGroupRef.current = L.layerGroup().addTo(map);
     mtrLayerRef.current = L.layerGroup().addTo(map);
+    mtrExitLayerRef.current = L.layerGroup().addTo(map);
     trafficLayerRef.current = L.layerGroup().addTo(map);
     cameraLayerRef.current = L.layerGroup().addTo(map);
     routeLayerRef.current = L.layerGroup().addTo(map);
@@ -299,6 +304,129 @@ export function TransitMap({
       marker.addTo(group);
     }
   }, [mtrNetwork, showMtrNetwork, routeDetail, darkMode, lang, onSelectMtrStation]);
+
+  // Render viewport-culled Hong Kong MTR Station Exits & Landmarks on 2D Map
+  useEffect(() => {
+    const map = mapRef.current;
+    const group = mtrExitLayerRef.current;
+    if (!map || !group) return;
+
+    const renderVisibleExits = () => {
+      group.clearLayers();
+      if (!showMtrNetwork || !mtrNetwork?.exits || mtrNetwork.exits.length === 0) return;
+
+      const z = map.getZoom();
+      const focusedStationCode = selectedStop?.mode === 'MTR' ? selectedStop.stopId : null;
+      if (z < 14.3 && !focusedStationCode) return;
+
+      const bounds = map.getBounds().pad(0.15);
+      const stByCode = new Map(mtrNetwork.stations.map((s) => [s.code, s]));
+
+      for (const ex of mtrNetwork.exits) {
+        const isFocused = focusedStationCode === ex.stationCode;
+        if (!isFocused && (z < 14.3 || !bounds.contains([ex.lat, ex.lng]))) continue;
+
+        const st = stByCode.get(ex.stationCode);
+        const lm = pickLang(lang, ex.landmarkTc, ex.landmarkSc, ex.landmarkEn);
+        const shortLm =
+          lm && z >= 14.6
+            ? lang === 'en'
+              ? lm.length > 16
+                ? `${lm.slice(0, 15)}…`
+                : lm
+              : lm.length > 8
+                ? `${lm.slice(0, 8)}…`
+                : lm
+            : isFocused && lm
+              ? lm.slice(0, 9)
+              : '';
+        const acc = ex.accessible ? '♿' : '';
+
+        if (st) {
+          L.polyline(
+            [
+              [st.lat, st.lng],
+              [ex.lat, ex.lng],
+            ],
+            {
+              color: isFocused ? '#059669' : '#10b981',
+              weight: isFocused ? 2 : 1.3,
+              opacity: isFocused ? 0.72 : 0.4,
+              dashArray: '3 5',
+              interactive: false,
+            },
+          ).addTo(group);
+        }
+
+        const icon = L.divIcon({
+          className: '',
+          iconSize: [24, 22],
+          iconAnchor: [12, 11],
+          html: `
+            <div style="
+              display:inline-flex;align-items:center;gap:4px;
+              background:#065f46;color:#fefce8;
+              border:${isFocused ? '2px solid #fef08a' : '1.5px solid #fde047'};
+              border-radius:7px;padding:1.5px 6px;
+              box-shadow:0 3px 10px rgba(2,44,34,0.45);
+              white-space:nowrap;cursor:pointer;transform:translate(-35%, -20%);
+            ">
+              <span style="font-size:10.5px;font-weight:900;color:#fde047;">${escapeHtml(ex.ref)}${acc}</span>
+              ${
+                shortLm
+                  ? `<span style="font-size:10px;font-weight:800;color:#ffffff;">${escapeHtml(shortLm)}</span>`
+                  : ''
+              }
+            </div>
+          `,
+        });
+
+        const exitMarker = L.marker([ex.lat, ex.lng], {
+          icon,
+          zIndexOffset: isFocused ? 860 : 420,
+        });
+
+        const stTitle = st ? pickLang(lang, st.nameTc, st.nameSc, st.nameEn) : ex.stationCode;
+        const popupEl = document.createElement('div');
+        popupEl.style.cssText = 'min-width:195px;font-family:inherit;color:#0f172a;';
+        popupEl.innerHTML = `
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span style="padding:1.5px 6px;border-radius:5px;background:#065f46;border:1.5px solid #facc15;color:#fefce8;font-size:11px;font-weight:900;">
+              ${escapeHtml(lang === 'en' ? `Exit ${ex.ref}` : `${ex.ref} 出口`)}${acc}
+            </span>
+            <span style="font-size:12px;font-weight:800;">🚇 ${escapeHtml(stTitle)}${lang === 'en' ? '' : '站'}</span>
+          </div>
+          ${lm ? `<div style="margin-top:5px;font-size:12px;font-weight:800;color:#065f46;">📍 ${escapeHtml(lm)}</div>` : ''}
+          <div style="margin-top:8px;display:flex;gap:6px;">
+            <button type="button" data-2d-exit-walk style="flex:1;padding:4px 7px;border-radius:7px;background:#0284c7;color:#fff;font-size:11px;font-weight:800;border:none;cursor:pointer;">
+              🚶 ${lang === 'en' ? 'Walk' : '步行導航'}
+            </button>
+            <button type="button" data-2d-exit-ar style="flex:1;padding:4px 7px;border-radius:7px;background:#10b981;color:#022c22;font-size:11px;font-weight:900;border:none;cursor:pointer;">
+              📷 ${lang === 'en' ? 'AR' : 'AR 實景'}
+            </button>
+          </div>
+        `;
+        popupEl.querySelector('[data-2d-exit-walk]')?.addEventListener('click', () => {
+          map.closePopup();
+          onNavigateMtrExit?.(ex, false);
+        });
+        popupEl.querySelector('[data-2d-exit-ar]')?.addEventListener('click', () => {
+          map.closePopup();
+          onNavigateMtrExit?.(ex, true);
+        });
+        exitMarker.bindPopup(popupEl);
+        exitMarker.addTo(group);
+      }
+    };
+
+    renderVisibleExits();
+    map.on('moveend', renderVisibleExits);
+    map.on('zoomend', renderVisibleExits);
+    return () => {
+      map.off('moveend', renderVisibleExits);
+      map.off('zoomend', renderVisibleExits);
+    };
+  }, [mtrNetwork, showMtrNetwork, selectedStop, lang, onNavigateMtrExit]);
 
   // Render active Route polyline (with Dynamic Traffic Color Segments!) & numbered stops
   useEffect(() => {

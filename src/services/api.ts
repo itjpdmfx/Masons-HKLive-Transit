@@ -2,6 +2,7 @@ import type {
   ArrivalAlertRule,
   DatasetHealthItem,
   HkPlaceDestination,
+  MtrExitItem,
   RouteDetailResponse,
   RouteLiveDynamicsResponse,
   SearchResponse,
@@ -41,6 +42,7 @@ export interface MtrNetworkOverlay {
     lng: number;
     lines: string[];
   }[];
+  exits?: MtrExitItem[];
 }
 
 export interface HealthResponse {

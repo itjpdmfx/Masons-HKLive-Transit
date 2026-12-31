@@ -6,6 +6,7 @@ import cors from 'cors';
 import compression from 'compression';
 import type { HkPlaceDestination, TransportMode } from '../shared/types.js';
 import { MTR_LINES, MTR_STATIONS, getMtrLineGeometry } from './data/mtrData.js';
+import { MTR_EXITS } from './data/mtrExitsData.js';
 import { transitDataService } from './services/transitDataService.js';
 import { roadTrafficService } from './services/roadTrafficService.js';
 import { routeDynamicsService } from './services/routeDynamicsService.js';
@@ -212,7 +213,7 @@ app.get('/api/places/search', async (req, res) => {
         .filter((part, idx, arr) => Boolean(part) && part !== nameEn && arr.indexOf(part) === idx)
         .join(', ');
 
-      // Find nearest MTR station for Pokeguide-style transit + AR last-mile guidance
+      // Find nearest MTR station & exact MTR Exit + Landmark for Pokeguide-style transit + AR last-mile guidance
       let bestMtr = mtrList[0];
       let bestDist = Infinity;
       for (const st of mtrList) {
@@ -223,6 +224,23 @@ app.get('/api/places/search', async (req, res) => {
         }
       }
 
+      let bestExit: (typeof MTR_EXITS)[number] | null = null;
+      let bestExitDist = Infinity;
+      for (const ex of MTR_EXITS) {
+        const d = haversineMeters(lat, lng, ex.lat, ex.lng);
+        if (d < bestExitDist) {
+          bestExitDist = d;
+          bestExit = ex;
+        }
+      }
+
+      const useExitStation =
+        bestExit && bestExitDist <= 750 && MTR_STATIONS[bestExit.stationCode]
+          ? MTR_STATIONS[bestExit.stationCode]
+          : bestMtr;
+      const effectiveDist =
+        bestExit && bestExitDist <= 750 ? bestExitDist : bestDist;
+
       places.push({
         id: `PLACE:${lat.toFixed(5)},${lng.toFixed(5)}`,
         nameTc,
@@ -231,11 +249,16 @@ app.get('/api/places/search', async (req, res) => {
         addressEn: addressEn || eng?.Region || 'Hong Kong',
         lat,
         lng,
-        nearestMtrCode: bestMtr?.code,
-        nearestMtrNameTc: bestMtr?.nameTc,
-        nearestMtrNameEn: bestMtr?.nameEn,
-        nearestMtrDistMeters: Number.isFinite(bestDist) ? Math.round(bestDist) : undefined,
-        nearestMtrPrimaryLine: bestMtr?.lines[0],
+        nearestMtrCode: useExitStation?.code,
+        nearestMtrNameTc: useExitStation?.nameTc,
+        nearestMtrNameEn: useExitStation?.nameEn,
+        nearestMtrDistMeters: Number.isFinite(effectiveDist) ? Math.round(effectiveDist) : undefined,
+        nearestMtrPrimaryLine: useExitStation?.lines[0],
+        nearestExitRef: bestExit && bestExitDist <= 750 ? bestExit.ref : undefined,
+        nearestExitLandmarkTc:
+          bestExit && bestExitDist <= 750 && bestExit.landmarkTc ? bestExit.landmarkTc : undefined,
+        nearestExitLandmarkEn:
+          bestExit && bestExitDist <= 750 && bestExit.landmarkEn ? bestExit.landmarkEn : undefined,
       });
     }
 
@@ -321,7 +344,7 @@ app.get('/api/mtr/network', (_req, res) => {
     };
   });
   res.setHeader('Cache-Control', 'public, s-maxage=86400, stale-while-revalidate=86400');
-  res.json({ lines, stations: Object.values(MTR_STATIONS) });
+  res.json({ lines, stations: Object.values(MTR_STATIONS), exits: MTR_EXITS });
 });
 
 app.get('/api/traffic/live', async (_req, res) => {
