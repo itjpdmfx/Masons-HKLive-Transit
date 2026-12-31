@@ -21,6 +21,7 @@ import type {
   ArrivalAlertRule,
   DatasetHealthItem,
   FirebaseClientConfig,
+  HkPlaceDestination,
   Language,
   RouteDetailResponse,
   RouteLiveDynamicsResponse,
@@ -58,6 +59,9 @@ const TransitMap3D = lazy(() => map3DImport.then((m) => ({ default: m.TransitMap
 const TransitMap = lazy(() =>
   import('./components/TransitMap').then((m) => ({ default: m.TransitMap })),
 );
+const ARWalkNavigator = lazy(() =>
+  import('./components/ARWalkNavigator').then((m) => ({ default: m.ARWalkNavigator })),
+);
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -79,10 +83,19 @@ export default function App() {
   const [query, setQuery] = useState('');
   const [modeFilter, setModeFilter] = useState<TransportMode | 'ALL'>('ALL');
   const [searchResult, setSearchResult] = useState<SearchResponse | null>(null);
+  const [placeResults, setPlaceResults] = useState<HkPlaceDestination[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [nearbyStops, setNearbyStops] = useState<UnifiedStop[] | null>(null);
   const [walkTarget, setWalkTarget] = useState<UnifiedStop | null>(null);
   const [walkRoute, setWalkRoute] = useState<WalkRouteResponse | null>(null);
+  const [arOpen, setArOpen] = useState(false);
+  const [activePlaceHint, setActivePlaceHint] = useState<{
+    nearestMtrNameTc?: string;
+    nearestMtrNameEn?: string;
+    nearestMtrDistMeters?: number;
+    addressTc?: string;
+    addressEn?: string;
+  } | null>(null);
   const [pickLocationMode, setPickLocationMode] = useState(false);
 
   const {
@@ -198,20 +211,33 @@ export default function App() {
     };
   }, []);
 
-  // Debounced unified search
+  // Debounced unified search (transit routes + stops + official HK Gov ALS buildings/landmarks)
   useEffect(() => {
     let cancelled = false;
+    const trimmed = query.trim();
+    if (trimmed.length < 2) {
+      setPlaceResults([]);
+    }
+
     const timer = window.setTimeout(async () => {
       setIsSearching(true);
       try {
-        const res = await api.search(query, modeFilter, 30);
-        if (!cancelled) setSearchResult(res);
+        const [res, placesRes] = await Promise.all([
+          api.search(query, modeFilter, 30),
+          trimmed.length >= 2
+            ? api.searchPlaces(trimmed).catch(() => ({ places: [] as HkPlaceDestination[] }))
+            : Promise.resolve({ places: [] as HkPlaceDestination[] }),
+        ]);
+        if (!cancelled) {
+          setSearchResult(res);
+          setPlaceResults(placesRes.places);
+        }
       } catch {
         // ignore transient search errors
       } finally {
         if (!cancelled) setIsSearching(false);
       }
-    }, query ? 180 : 0);
+    }, query ? 200 : 0);
 
     return () => {
       cancelled = true;
@@ -463,6 +489,7 @@ export default function App() {
 
   const handleStartWalkToStop = useCallback(
     (stop: UnifiedStop) => {
+      setActivePlaceHint(null);
       setWalkTarget(stop);
       setSelectedStop(stop);
       if (!isDesktop) setSheetSnap('peek');
@@ -492,6 +519,66 @@ export default function App() {
       }
     },
     [userPosition, lang, isDesktop, setFollowMe, startTracking, showToast],
+  );
+
+  const handleStartArToStop = useCallback(
+    (stop: UnifiedStop) => {
+      handleStartWalkToStop(stop);
+      setArOpen(true);
+    },
+    [handleStartWalkToStop],
+  );
+
+  const handleSelectPlaceDestination = useCallback(
+    (place: HkPlaceDestination, openAr: boolean) => {
+      const syntheticTarget: UnifiedStop = {
+        id: place.id,
+        stopId: place.id,
+        mode: 'MTR',
+        nameTc: place.nameTc,
+        nameSc: place.nameTc,
+        nameEn: place.nameEn,
+        lat: place.lat,
+        lng: place.lng,
+      };
+      setActivePlaceHint({
+        nearestMtrNameTc: place.nearestMtrNameTc,
+        nearestMtrNameEn: place.nearestMtrNameEn,
+        nearestMtrDistMeters: place.nearestMtrDistMeters,
+        addressTc: place.addressTc,
+        addressEn: place.addressEn,
+      });
+      setWalkTarget(syntheticTarget);
+      if (!isDesktop) setSheetSnap('peek');
+      if (userPosition) {
+        setFocusPoint({
+          lat: (userPosition.lat + place.lat) / 2,
+          lng: (userPosition.lng + place.lng) / 2,
+          zoom: 16,
+          ts: Date.now(),
+        });
+        setFollowMe(false);
+      } else {
+        void startTracking((pos) => {
+          setFocusPoint({
+            lat: (pos.lat + place.lat) / 2,
+            lng: (pos.lng + place.lng) / 2,
+            zoom: 16,
+            ts: Date.now(),
+          });
+          setFollowMe(false);
+        });
+      }
+      if (openAr) {
+        setArOpen(true);
+      } else {
+        showToast(
+          `已規劃步行前往 ${lang === 'en' ? place.nameEn : place.nameTc}`,
+          '可隨時點擊「AR 實景導航」開啟鏡頭指引',
+        );
+      }
+    },
+    [isDesktop, userPosition, lang, setFollowMe, startTracking, showToast],
   );
 
   const handlePickManualLocation = useCallback(
@@ -776,12 +863,15 @@ export default function App() {
             modeFilter={modeFilter}
             onModeFilterChange={setModeFilter}
             searchResult={searchResult}
+            placeResults={placeResults}
             isSearching={isSearching}
             nearbyStops={nearbyStops}
             isLocating={isLocating}
             userPosition={userPosition}
             walkTarget={walkTarget}
             onStartWalkToStop={handleStartWalkToStop}
+            onStartArToStop={handleStartArToStop}
+            onSelectPlaceDestination={handleSelectPlaceDestination}
             onFindNearby={handleFindNearby}
             onClearNearby={() => setNearbyStops(null)}
             routeDetail={routeDetail}
@@ -1060,12 +1150,15 @@ export default function App() {
                   if (sheetSnap === 'peek') setSheetSnap('half');
                 }}
                 searchResult={searchResult}
+                placeResults={placeResults}
                 isSearching={isSearching}
                 nearbyStops={nearbyStops}
                 isLocating={isLocating}
                 userPosition={userPosition}
                 walkTarget={walkTarget}
                 onStartWalkToStop={handleStartWalkToStop}
+                onStartArToStop={handleStartArToStop}
+                onSelectPlaceDestination={handleSelectPlaceDestination}
                 onFindNearby={handleFindNearby}
                 onClearNearby={() => setNearbyStops(null)}
                 routeDetail={routeDetail}
@@ -1195,17 +1288,45 @@ export default function App() {
           });
         }}
         onTogglePickMode={() => setPickLocationMode((v) => !v)}
+        onOpenArGuide={() => setArOpen(true)}
         onStopWalk={() => {
           setWalkTarget(null);
           setWalkRoute(null);
+          setActivePlaceHint(null);
+          setArOpen(false);
         }}
         onStopTracking={() => {
           stopTracking();
           setWalkTarget(null);
           setWalkRoute(null);
+          setActivePlaceHint(null);
+          setArOpen(false);
           setPickLocationMode(false);
         }}
       />
+
+      {/* POKEGUIDE-STYLE LIVE REAR-CAMERA WEBAR 3D WALKING NAVIGATOR */}
+      {arOpen && walkTarget && (
+        <Suspense fallback={null}>
+          <ARWalkNavigator
+            open={arOpen}
+            lang={lang}
+            position={userPosition}
+            target={walkTarget}
+            walkRoute={walkRoute}
+            targetEtas={stopEta?.etas ?? []}
+            isLocating={isLocating}
+            placeHint={activePlaceHint}
+            onClose={() => setArOpen(false)}
+            onStartGps={() => void startTracking()}
+            onUseIpFallback={() => {
+              void useIpFallback((pos) => {
+                setFocusPoint({ lat: pos.lat, lng: pos.lng, zoom: 16, ts: Date.now() });
+              });
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* FCM + PWA NOTIFICATIONS DRAWER */}
       <NotificationsDrawer

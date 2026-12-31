@@ -1,6 +1,7 @@
 import type {
   ArrivalAlertRule,
   DatasetHealthItem,
+  HkPlaceDestination,
   RouteDetailResponse,
   RouteLiveDynamicsResponse,
   SearchResponse,
@@ -149,4 +150,7 @@ export const api = {
       event: { id: string; title: string; body: string; triggeredAt: string };
     };
   },
+
+  searchPlaces: (q: string) =>
+    getJson<{ places: HkPlaceDestination[] }>(`/api/places/search?q=${encodeURIComponent(q)}`),
 };

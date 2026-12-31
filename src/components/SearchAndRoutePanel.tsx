@@ -5,7 +5,9 @@ import {
   ArrowLeftRight,
   Bell,
   BellRing,
+  Building2,
   Bus,
+  Camera,
   ChevronRight,
   Clock,
   Compass,
@@ -20,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  HkPlaceDestination,
   Language,
   LiveUserPosition,
   RouteDetailResponse,
@@ -50,12 +53,15 @@ interface SearchAndRoutePanelProps {
   modeFilter: TransportMode | 'ALL';
   onModeFilterChange: (m: TransportMode | 'ALL') => void;
   searchResult: SearchResponse | null;
+  placeResults?: HkPlaceDestination[];
   isSearching: boolean;
   nearbyStops: UnifiedStop[] | null;
   isLocating: boolean;
   userPosition: LiveUserPosition | null;
   walkTarget: UnifiedStop | null;
   onStartWalkToStop: (stop: UnifiedStop) => void;
+  onStartArToStop: (stop: UnifiedStop) => void;
+  onSelectPlaceDestination: (place: HkPlaceDestination, openAr: boolean) => void;
   onFindNearby: () => void;
   onClearNearby: () => void;
   routeDetail: RouteDetailResponse | null;
@@ -114,12 +120,15 @@ export function SearchAndRoutePanel({
   modeFilter,
   onModeFilterChange,
   searchResult,
+  placeResults = [],
   isSearching,
   nearbyStops,
   isLocating,
   userPosition,
   walkTarget,
   onStartWalkToStop,
+  onStartArToStop,
+  onSelectPlaceDestination,
   onFindNearby,
   onClearNearby,
   routeDetail,
@@ -308,7 +317,7 @@ export function SearchAndRoutePanel({
                       <button
                         type="button"
                         onClick={() => onStartWalkToStop(selectedStop)}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                        className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
                           walkTarget?.stopId === selectedStop.stopId && walkTarget?.mode === selectedStop.mode
                             ? 'bg-sky-600 text-white shadow-sm'
                             : 'bg-sky-50 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 border border-sky-300/60 dark:border-sky-800 hover:bg-sky-100'
@@ -316,7 +325,17 @@ export function SearchAndRoutePanel({
                         title="實時 GPS 步行導航至此上車位置"
                       >
                         <Footprints className="w-3.5 h-3.5" />
-                        <span>導航上車</span>
+                        <span className="hidden sm:inline">步行</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onStartArToStop(selectedStop)}
+                        className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 text-xs font-black shadow-sm transition cursor-pointer"
+                        title="開啟 AR 實景鏡頭步行導航至此站"
+                      >
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>AR</span>
                       </button>
 
                       <button
@@ -703,14 +722,24 @@ export function SearchAndRoutePanel({
               <span className="text-[11px] text-slate-400 font-mono">#{selectedStop.stopId}</span>
             </div>
 
-            <button
-              type="button"
-              onClick={() => onStartWalkToStop(selectedStop)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-extrabold cursor-pointer transition"
-            >
-              <Footprints className="w-3.5 h-3.5" />
-              <span>步行導航至此站</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onStartWalkToStop(selectedStop)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-extrabold cursor-pointer transition"
+              >
+                <Footprints className="w-3.5 h-3.5" />
+                <span>步行</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onStartArToStop(selectedStop)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 text-slate-950 text-xs font-black cursor-pointer transition"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>AR 實景</span>
+              </button>
+            </div>
           </div>
           <h2 className="text-lg font-extrabold mt-1.5 leading-tight">
             {pickLang(lang, selectedStop.nameTc, selectedStop.nameSc, selectedStop.nameEn)}
@@ -985,6 +1014,16 @@ export function SearchAndRoutePanel({
                         >
                           <Footprints className="w-3.5 h-3.5" />
                         </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onStartArToStop(stop)}
+                          className="px-2 py-1.5 rounded-lg bg-emerald-500/15 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500 hover:text-slate-950 text-[10.5px] font-black inline-flex items-center gap-1 transition cursor-pointer"
+                          title="開啟 AR 實景導航至此站"
+                        >
+                          <Camera className="w-3.5 h-3.5" />
+                          <span>AR</span>
+                        </button>
                       </div>
                     </div>
                   );
@@ -1078,6 +1117,76 @@ export function SearchAndRoutePanel({
           </div>
         )}
 
+        {/* Pokeguide-Style Hong Kong Landmarks, Buildings & Street Destinations (Official HKSAR ALS) */}
+        {!nearbyStops && query.trim().length >= 2 && placeResults.length > 0 && (
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
+                <Camera className="w-3.5 h-3.5" />
+                <span>
+                  {lang === 'en'
+                    ? `HK Buildings & AR Destinations (${placeResults.length})`
+                    : `香港大廈 / 地標 AR 實景目的地 (${placeResults.length})`}
+                </span>
+              </span>
+            </div>
+            <div className="space-y-1.5">
+              {placeResults.map((pl) => (
+                <div
+                  key={pl.id}
+                  className="w-full flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-500/30 dark:border-emerald-500/25 hover:border-emerald-400 transition"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectPlaceDestination(pl, false)}
+                    className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                  >
+                    <span className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                      <Building2 className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                        {lang === 'en' ? pl.nameEn : pl.nameTc}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {lang === 'en' ? pl.addressEn : pl.addressTc}
+                      </div>
+                      {pl.nearestMtrNameTc && (
+                        <div className="text-[10.5px] font-bold text-sky-600 dark:text-sky-400 mt-0.5 truncate">
+                          🚇{' '}
+                          {lang === 'en'
+                            ? `Near ${pl.nearestMtrNameEn} MTR (${pl.nearestMtrDistMeters}m)`
+                            : `最近港鐵：${pl.nearestMtrNameTc}站（約 ${pl.nearestMtrDistMeters}m）`}
+                        </div>
+                      )}
+                    </div>
+                  </button>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onSelectPlaceDestination(pl, false)}
+                      className="p-2 rounded-lg bg-sky-50 dark:bg-sky-950/70 text-sky-600 dark:text-sky-400 hover:bg-sky-500 hover:text-white transition cursor-pointer"
+                      title="在地圖顯示步行路線"
+                    >
+                      <Footprints className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSelectPlaceDestination(pl, true)}
+                      className="px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 text-slate-950 text-[11px] font-black inline-flex items-center gap-1 shadow-xs transition cursor-pointer"
+                      title="開啟 AR 實景鏡頭導航至此目的地"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>AR 實景</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Matching Stops */}
         {!nearbyStops && searchResult && searchResult.stops.length > 0 && (
           <div>
@@ -1086,40 +1195,53 @@ export function SearchAndRoutePanel({
             </div>
             <div className="space-y-1.5">
               {searchResult.stops.map((s) => (
-                <button
+                <div
                   key={s.id}
-                  type="button"
-                  onClick={() => onSelectStop(s)}
-                  className="w-full flex items-center gap-2.5 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-sky-400 transition text-left cursor-pointer group"
+                  className="w-full flex items-center gap-2 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-sky-400 transition group"
                 >
-                  <span
-                    className="w-8 h-8 rounded-lg flex items-center justify-center text-white shrink-0"
-                    style={{ backgroundColor: MODE_META[s.mode].hex }}
+                  <button
+                    type="button"
+                    onClick={() => onSelectStop(s)}
+                    className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
                   >
-                    <MapPin className="w-4 h-4" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                      {pickLang(lang, s.nameTc, s.nameSc, s.nameEn)}
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      {getModeLabel(s.mode, lang)} · {s.nameEn}
-                    </div>
-                    {s.lines && s.lines.length > 0 && (
-                      <div className="flex items-center gap-1 flex-wrap mt-1">
-                        {s.lines.slice(0, 6).map((ln) => (
-                          <span
-                            key={ln}
-                            className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-600 dark:text-slate-300"
-                          >
-                            {ln}
-                          </span>
-                        ))}
+                    <span
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-white shrink-0"
+                      style={{ backgroundColor: MODE_META[s.mode].hex }}
+                    >
+                      <MapPin className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                        {pickLang(lang, s.nameTc, s.nameSc, s.nameEn)}
                       </div>
-                    )}
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-sky-500 shrink-0" />
-                </button>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {getModeLabel(s.mode, lang)} · {s.nameEn}
+                      </div>
+                      {s.lines && s.lines.length > 0 && (
+                        <div className="flex items-center gap-1 flex-wrap mt-1">
+                          {s.lines.slice(0, 6).map((ln) => (
+                            <span
+                              key={ln}
+                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-600 dark:text-slate-300"
+                            >
+                              {ln}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onStartArToStop(s)}
+                    className="px-2 py-1.5 rounded-lg bg-emerald-500/15 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500 hover:text-slate-950 text-[10.5px] font-black inline-flex items-center gap-1 shrink-0 transition cursor-pointer"
+                    title="開啟 AR 實景導航至此車站"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>AR</span>
+                  </button>
+                </div>
               ))}
             </div>
           </div>
@@ -1130,7 +1252,8 @@ export function SearchAndRoutePanel({
           !isSearching &&
           searchResult &&
           searchResult.routes.length === 0 &&
-          searchResult.stops.length === 0 && (
+          searchResult.stops.length === 0 &&
+          placeResults.length === 0 && (
             <div className="p-6 text-center rounded-2xl bg-slate-50 dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700">
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">{t.noResults}</p>
             </div>

@@ -1,0 +1,1161 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Accessibility,
+  Camera,
+  CameraOff,
+  Compass,
+  Footprints,
+  LocateFixed,
+  RotateCcw,
+  Sparkles,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import type {
+  EtaItem,
+  Language,
+  LiveUserPosition,
+  UnifiedStop,
+  WalkRouteResponse,
+} from '../../shared/types';
+import { MODE_META, getModeLabel, pickLang } from '../i18n';
+import {
+  bearingDeg,
+  cardinalLabel,
+  formatDistance,
+  haversineMeters,
+  relativeAngleDeg,
+  smoothAngleDeg,
+} from '../utils/geo';
+import { VehicleSideIcon } from './VehicleSideIcon';
+
+interface DeviceOrientationEventWithWebkit extends DeviceOrientationEvent {
+  webkitCompassHeading?: number;
+}
+
+interface DeviceOrientationStatic {
+  requestPermission?: () => Promise<'granted' | 'denied'>;
+}
+
+export interface ARWalkNavigatorProps {
+  open: boolean;
+  lang: Language;
+  position: LiveUserPosition | null;
+  target: UnifiedStop | null;
+  walkRoute: WalkRouteResponse | null;
+  targetEtas: EtaItem[];
+  isLocating: boolean;
+  placeHint?: {
+    nearestMtrNameTc?: string;
+    nearestMtrNameEn?: string;
+    nearestMtrDistMeters?: number;
+    addressTc?: string;
+    addressEn?: string;
+  } | null;
+  onClose: () => void;
+  onStartGps: () => void;
+  onUseIpFallback: () => void;
+}
+
+const METERS_PER_DEG_LAT = 111320;
+
+function metersPerDegLng(lat: number): number {
+  return 111320 * Math.cos((lat * Math.PI) / 180);
+}
+
+/** Resamples a footpath polyline starting near userPos into evenly spaced 3D ground points every `stepMeters` */
+function sampleFootpathAhead(
+  userLat: number,
+  userLng: number,
+  targetLat: number,
+  targetLng: number,
+  routeCoords: [number, number][] | undefined,
+  stepMeters = 5.5,
+  maxMeters = 90,
+): { lat: number; lng: number; distAlong: number; segBearing: number }[] {
+  const raw: [number, number][] =
+    routeCoords && routeCoords.length >= 2
+      ? routeCoords
+      : [
+          [userLat, userLng],
+          [targetLat, targetLng],
+        ];
+
+  // Find nearest vertex/segment index to current user position so behind-user segments are skipped
+  let bestIdx = 0;
+  let bestD = Infinity;
+  for (let i = 0; i < raw.length; i++) {
+    const d = haversineMeters(userLat, userLng, raw[i][0], raw[i][1]);
+    if (d < bestD) {
+      bestD = d;
+      bestIdx = i;
+    }
+  }
+
+  const chain: [number, number][] = [[userLat, userLng], ...raw.slice(Math.min(bestIdx + 1, raw.length - 1))];
+  const last = chain[chain.length - 1];
+  if (!last || haversineMeters(last[0], last[1], targetLat, targetLng) > 4) {
+    chain.push([targetLat, targetLng]);
+  }
+
+  const out: { lat: number; lng: number; distAlong: number; segBearing: number }[] = [];
+  let acc = 0;
+  let nextSample = 3.6; // start 3.6m in front of user's feet
+
+  for (let i = 0; i < chain.length - 1 && nextSample <= maxMeters; i++) {
+    const [lat1, lng1] = chain[i];
+    const [lat2, lng2] = chain[i + 1];
+    const segLen = haversineMeters(lat1, lng1, lat2, lng2);
+    if (segLen < 0.4) continue;
+    const brg = bearingDeg(lat1, lng1, lat2, lng2);
+
+    while (acc + segLen >= nextSample && nextSample <= maxMeters) {
+      const t = (nextSample - acc) / segLen;
+      out.push({
+        lat: lat1 + (lat2 - lat1) * t,
+        lng: lng1 + (lng2 - lng1) * t,
+        distAlong: nextSample,
+        segBearing: brg,
+      });
+      nextSample += stepMeters;
+    }
+    acc += segLen;
+  }
+
+  return out;
+}
+
+export function ARWalkNavigator({
+  open,
+  lang,
+  position,
+  target,
+  walkRoute,
+  targetEtas,
+  isLocating,
+  placeHint,
+  onClose,
+  onStartGps,
+  onUseIpFallback,
+}: ARWalkNavigatorProps) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  const [cameraMode, setCameraMode] = useState<'loading' | 'live' | 'virtual'>('loading');
+  const [cameraHint, setCameraHint] = useState<string | null>(null);
+  const [needsIosCompassPerm, setNeedsIosCompassPerm] = useState(false);
+  const [compassActive, setCompassActive] = useState(false);
+  const [barrierFree, setBarrierFree] = useState(false);
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [hasManualCalibration, setHasManualCalibration] = useState(false);
+
+  // High-frequency sensor & drag calibration refs (60fps canvas without React re-render overhead!)
+  const headingDegRef = useRef<number>(0);
+  const hasLiveSensorRef = useRef(false);
+  const tiltDegRef = useRef<number>(-10); // camera pitch relative to horizon (-10° slightly looking at street)
+  const yawOffsetRef = useRef<number>(0);
+  const dragStartRef = useRef<{ x: number; y: number; yaw: number; tilt: number } | null>(null);
+
+  // Keep latest props in refs for the 60fps canvas render loop
+  const posRef = useRef(position);
+  posRef.current = position;
+  const targetRef = useRef(target);
+  targetRef.current = target;
+  const routeRef = useRef(walkRoute);
+  routeRef.current = walkRoute;
+  const etasRef = useRef(targetEtas);
+  etasRef.current = targetEtas;
+  const langRef = useRef(lang);
+  langRef.current = lang;
+  const camModeRef = useRef(cameraMode);
+  camModeRef.current = cameraMode;
+  const barrierFreeRef = useRef(barrierFree);
+  barrierFreeRef.current = barrierFree;
+
+  // Seed initial camera heading toward the footpath/destination if hardware compass hasn't fired yet
+  useEffect(() => {
+    if (!open || !target) return;
+    if (hasLiveSensorRef.current) return;
+    if (position?.headingDeg !== null && position?.headingDeg !== undefined) {
+      headingDegRef.current = position.headingDeg;
+    } else if (position) {
+      headingDegRef.current =
+        walkRoute?.bearingDeg ?? bearingDeg(position.lat, position.lng, target.lat, target.lng);
+    }
+  }, [open, position, target, walkRoute]);
+
+  // Ensure live GPS tracking is active when AR opens
+  useEffect(() => {
+    if (!open) return;
+    if (!position && !isLocating) {
+      onStartGps();
+    }
+  }, [open, position, isLocating, onStartGps]);
+
+  // Start / Stop smartphone rear camera (`facingMode: environment`)
+  const startCamera = useCallback(async () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setCameraMode('virtual');
+      setCameraHint(
+        lang === 'en'
+          ? 'Camera unavailable — using 3D Virtual AR Street Mode (drag to look around)'
+          : '此裝置未啟用相機 — 已自動切換至 3D 虛擬實景導航（可左右滑動調整視角）',
+      );
+      return;
+    }
+
+    setCameraMode('loading');
+    setCameraHint(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+        audio: false,
+      });
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => undefined);
+      }
+      setCameraMode('live');
+    } catch {
+      setCameraMode('virtual');
+      setCameraHint(
+        lang === 'en'
+          ? 'Camera permission declined or no webcam — showing 3D Virtual AR View'
+          : '相機權限未開啟或無後置鏡頭 — 已切換至 3D 虛擬實景導航模式',
+      );
+    }
+  }, [lang]);
+
+  useEffect(() => {
+    if (!open) {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+      }
+      return;
+    }
+    void startCamera();
+    return () => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+      }
+    };
+  }, [open, startCamera]);
+
+  // Attach dedicated 60fps 3D DeviceOrientation listener (isolated inside AR view — zero App re-renders!)
+  const attachOrientation = useCallback(() => {
+    if (typeof window === 'undefined' || !('DeviceOrientationEvent' in window)) return () => undefined;
+
+    const onOrient = (ev: Event) => {
+      const e = ev as DeviceOrientationEventWithWebkit;
+      let heading: number | null = null;
+      if (typeof e.webkitCompassHeading === 'number' && Number.isFinite(e.webkitCompassHeading)) {
+        heading = e.webkitCompassHeading;
+      } else if (typeof e.alpha === 'number' && Number.isFinite(e.alpha)) {
+        const screenAngle =
+          window.screen?.orientation?.angle ??
+          ((window as Window & { orientation?: number }).orientation || 0);
+        heading = (360 - e.alpha + screenAngle) % 360;
+      }
+
+      if (heading !== null && Number.isFinite(heading)) {
+        headingDegRef.current = smoothAngleDeg(
+          hasLiveSensorRef.current ? headingDegRef.current : null,
+          heading,
+          0.22,
+        );
+        if (!hasLiveSensorRef.current) {
+          hasLiveSensorRef.current = true;
+          setCompassActive(true);
+          setNeedsIosCompassPerm(false);
+        }
+      }
+
+      // Vertical phone pitch: beta = 90° when phone is held vertically upright looking at horizon
+      if (typeof e.beta === 'number' && Number.isFinite(e.beta)) {
+        const rawTilt = Math.max(-28, Math.min(18, e.beta - 90));
+        tiltDegRef.current = tiltDegRef.current * 0.82 + rawTilt * 0.18;
+      }
+    };
+
+    const hasAbs = 'ondeviceorientationabsolute' in window;
+    if (hasAbs) window.addEventListener('deviceorientationabsolute', onOrient, true);
+    window.addEventListener('deviceorientation', onOrient, true);
+
+    return () => {
+      if (hasAbs) window.removeEventListener('deviceorientationabsolute', onOrient, true);
+      window.removeEventListener('deviceorientation', onOrient, true);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    hasLiveSensorRef.current = false;
+    setCompassActive(false);
+
+    const DO =
+      typeof DeviceOrientationEvent !== 'undefined'
+        ? (DeviceOrientationEvent as unknown as DeviceOrientationStatic)
+        : null;
+
+    let cleanup = attachOrientation();
+
+    // Detect if iOS 13+ requires an explicit tap to unlock gyroscope/compass inside AR
+    const checkTimer = window.setTimeout(() => {
+      if (!hasLiveSensorRef.current && DO && typeof DO.requestPermission === 'function') {
+        setNeedsIosCompassPerm(true);
+      }
+    }, 900);
+
+    return () => {
+      window.clearTimeout(checkTimer);
+      cleanup();
+    };
+  }, [open, attachOrientation]);
+
+  const handleRequestIosCompass = async () => {
+    const DO =
+      typeof DeviceOrientationEvent !== 'undefined'
+        ? (DeviceOrientationEvent as unknown as DeviceOrientationStatic)
+        : null;
+    if (DO && typeof DO.requestPermission === 'function') {
+      try {
+        const res = await DO.requestPermission();
+        if (res === 'granted') {
+          setNeedsIosCompassPerm(false);
+          attachOrientation();
+        }
+      } catch {
+        // user can still swipe horizontally to calibrate
+      }
+    }
+  };
+
+  // Optional Cantonese / Mandarin / English Voice Turn Prompt (`window.speechSynthesis`)
+  const speakGuidance = useCallback(
+    (forceNow = false) => {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+      if (!target || !position) return;
+      if (!voiceEnabled && !forceNow) return;
+
+      const dist =
+        walkRoute?.distanceMeters ??
+        haversineMeters(position.lat, position.lng, target.lat, target.lng);
+      const tName = pickLang(lang, target.nameTc, target.nameSc, target.nameEn);
+      const stepTxt = walkRoute?.steps[0]?.instruction || '';
+      const msg =
+        lang === 'en'
+          ? `Head toward ${tName}, ${dist} meters ahead. ${stepTxt}`
+          : `前往${tName}，距離約 ${dist} 米。${stepTxt}`;
+
+      try {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(msg);
+        utter.lang = lang === 'en' ? 'en-US' : lang === 'zh-CN' ? 'zh-CN' : 'zh-HK';
+        utter.rate = 1.02;
+        window.speechSynthesis.speak(utter);
+      } catch {
+        // ignore speech synthesis unsupported
+      }
+    },
+    [target, position, walkRoute, lang, voiceEnabled],
+  );
+
+  useEffect(() => {
+    if (!open || !voiceEnabled) return;
+    speakGuidance(true);
+    const id = window.setInterval(() => speakGuidance(false), 18000);
+    return () => {
+      window.clearInterval(id);
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, [open, voiceEnabled, speakGuidance]);
+
+  // 60fps 3D Perspective AR Canvas Renderer (Ground Footpath Carpet + Flowing 3D Chevrons + Floating Destination Portal + Mini-Radar)
+  useEffect(() => {
+    if (!open) return;
+    let rafId = 0;
+
+    const render = (now: number) => {
+      const canvas = canvasRef.current;
+      if (!canvas) {
+        rafId = requestAnimationFrame(render);
+        return;
+      }
+
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      if (w <= 0 || h <= 0) {
+        rafId = requestAnimationFrame(render);
+        return;
+      }
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+      }
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        rafId = requestAnimationFrame(render);
+        return;
+      }
+
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, w, h);
+
+      const curPos = posRef.current;
+      const curTarget = targetRef.current;
+      const curRoute = routeRef.current;
+      const curLang = langRef.current;
+      const isVirtual = camModeRef.current !== 'live';
+
+      const camYawDeg = ((headingDegRef.current + yawOffsetRef.current) % 360 + 360) % 360;
+      const camYawRad = (camYawDeg * Math.PI) / 180;
+      const tiltRad = (tiltDegRef.current * Math.PI) / 180;
+      const cx = w / 2;
+      const cy = h * 0.48;
+      // 58° horizontal field-of-view smartphone camera lens
+      const focal = (w / 2) / Math.tan((29 * Math.PI) / 180);
+      const horizonY = cy + Math.tan(tiltRad) * focal;
+
+      // 1. Virtual 3D Cyber-Street Horizon Backdrop (when desktop has no camera or user toggles Virtual mode)
+      if (isVirtual) {
+        const skyGrad = ctx.createLinearGradient(0, 0, 0, Math.max(horizonY, 60));
+        skyGrad.addColorStop(0, '#040914');
+        skyGrad.addColorStop(0.65, '#0b192f');
+        skyGrad.addColorStop(1, '#0f294a');
+        ctx.fillStyle = skyGrad;
+        ctx.fillRect(0, 0, w, Math.max(0, horizonY));
+
+        const groundGrad = ctx.createLinearGradient(0, Math.max(0, horizonY), 0, h);
+        groundGrad.addColorStop(0, '#071526');
+        groundGrad.addColorStop(0.4, '#08111f');
+        groundGrad.addColorStop(1, '#030712');
+        ctx.fillStyle = groundGrad;
+        ctx.fillRect(0, Math.max(0, horizonY), w, h - Math.max(0, horizonY));
+
+        // Perspective street grid lines rotating with camera yaw
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.14)';
+        ctx.lineWidth = 1;
+        for (let dist = 4; dist <= 56; dist += 6) {
+          const yCam = 1.55 * Math.cos(tiltRad) + dist * Math.sin(tiltRad);
+          const zCam = dist * Math.cos(tiltRad) - 1.55 * Math.sin(tiltRad);
+          if (zCam > 0.6) {
+            const py = cy + (yCam / zCam) * focal;
+            if (py >= horizonY && py <= h) {
+              ctx.beginPath();
+              ctx.moveTo(0, py);
+              ctx.lineTo(w, py);
+              ctx.stroke();
+            }
+          }
+        }
+        // Horizon glow line
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(0, horizonY);
+        ctx.lineTo(w, horizonY);
+        ctx.stroke();
+      } else {
+        // Subtle vignette on live camera so white/cyan AR HUD graphics pop even in bright Hong Kong daylight!
+        const vig = ctx.createLinearGradient(0, 0, 0, h);
+        vig.addColorStop(0, 'rgba(2, 6, 23, 0.42)');
+        vig.addColorStop(0.22, 'rgba(2, 6, 23, 0)');
+        vig.addColorStop(0.75, 'rgba(2, 6, 23, 0)');
+        vig.addColorStop(1, 'rgba(2, 6, 23, 0.55)');
+        ctx.fillStyle = vig;
+        ctx.fillRect(0, 0, w, h);
+      }
+
+      // Project world East/North/Up meters (relative to user feet, eye height = 1.55m) to screen (sx, sy, zCam)
+      const projectENU = (eastM: number, northM: number, upFromGroundM: number) => {
+        const xCam = eastM * Math.cos(camYawRad) - northM * Math.sin(camYawRad);
+        const zHoriz = eastM * Math.sin(camYawRad) + northM * Math.cos(camYawRad);
+        const downFromEye = 1.55 - upFromGroundM;
+        const yCam = downFromEye * Math.cos(tiltRad) + zHoriz * Math.sin(tiltRad);
+        const zCam = zHoriz * Math.cos(tiltRad) - downFromEye * Math.sin(tiltRad);
+        if (zCam <= 0.65) return null;
+        return {
+          x: cx + (xCam / zCam) * focal,
+          y: cy + (yCam / zCam) * focal,
+          z: zCam,
+        };
+      };
+
+      if (curPos && curTarget) {
+        const mLng = metersPerDegLng(curPos.lat);
+        const toEN = (lat: number, lng: number): [number, number] => [
+          (lng - curPos.lng) * mLng,
+          (lat - curPos.lat) * METERS_PER_DEG_LAT,
+        ];
+
+        const samples = sampleFootpathAhead(
+          curPos.lat,
+          curPos.lng,
+          curTarget.lat,
+          curTarget.lng,
+          curRoute?.coordinates,
+          5.2,
+          84,
+        );
+
+        // First waypoint bearing for immediate turn guidance (Pokeguide walks along real sidewalk corners!)
+        const immediateTarget = samples[1] ?? samples[0] ?? { lat: curTarget.lat, lng: curTarget.lng };
+        const guideBrg = bearingDeg(curPos.lat, curPos.lng, immediateTarget.lat, immediateTarget.lng);
+        const relTurn = relativeAngleDeg(guideBrg, camYawDeg);
+        const isAligned = Math.abs(relTurn) <= 18;
+        const pathMainRgb = barrierFreeRef.current
+          ? '56, 189, 248'
+          : isAligned
+            ? '16, 185, 129'
+            : '14, 165, 233';
+
+        // 2. Draw 3D Perspective Glowing AR Sidewalk Carpet along real footpath waypoints
+        const ribbonHalfW = 0.68; // 1.36m wide sidewalk AR lane
+        const leftPts: { x: number; y: number; d: number }[] = [];
+        const rightPts: { x: number; y: number; d: number }[] = [];
+
+        for (const s of samples) {
+          const [e, n] = toEN(s.lat, s.lng);
+          const bRad = (s.segBearing * Math.PI) / 180;
+          // Perpendicular right vector to footpath segment
+          const rx = Math.cos(bRad) * ribbonHalfW;
+          const ry = -Math.sin(bRad) * ribbonHalfW;
+          const pL = projectENU(e - rx, n - ry, 0.03);
+          const pR = projectENU(e + rx, n + ry, 0.03);
+          if (pL && pR) {
+            leftPts.push({ x: pL.x, y: pL.y, d: s.distAlong });
+            rightPts.push({ x: pR.x, y: pR.y, d: s.distAlong });
+          }
+        }
+
+        if (leftPts.length >= 2) {
+          ctx.beginPath();
+          ctx.moveTo(leftPts[0].x, leftPts[0].y);
+          for (let i = 1; i < leftPts.length; i++) ctx.lineTo(leftPts[i].x, leftPts[i].y);
+          for (let i = rightPts.length - 1; i >= 0; i--) ctx.lineTo(rightPts[i].x, rightPts[i].y);
+          ctx.closePath();
+
+          const nearY = Math.max(leftPts[0].y, rightPts[0].y);
+          const farY = Math.min(leftPts[leftPts.length - 1].y, rightPts[rightPts.length - 1].y);
+          const carpetGrad = ctx.createLinearGradient(0, nearY, 0, farY);
+          carpetGrad.addColorStop(0, `rgba(${pathMainRgb}, 0.42)`);
+          carpetGrad.addColorStop(0.6, `rgba(${pathMainRgb}, 0.24)`);
+          carpetGrad.addColorStop(1, `rgba(${pathMainRgb}, 0.03)`);
+          ctx.fillStyle = carpetGrad;
+          ctx.fill();
+
+          // Glowing sidewalk lane borders
+          ctx.strokeStyle = `rgba(125, 211, 252, 0.82)`;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(leftPts[0].x, leftPts[0].y);
+          for (let i = 1; i < leftPts.length; i++) ctx.lineTo(leftPts[i].x, leftPts[i].y);
+          ctx.moveTo(rightPts[0].x, rightPts[0].y);
+          for (let i = 1; i < rightPts.length; i++) ctx.lineTo(rightPts[i].x, rightPts[i].y);
+          ctx.stroke();
+        }
+
+        // 3. Draw Animated Flowing 3D AR Ground Chevrons (`❯`) sliding along the sidewalk!
+        const pulsePhase = (now / 520) % 1; // 0..1 forward wave
+        for (let idx = 0; idx < samples.length; idx++) {
+          const s = samples[idx];
+          const [e, n] = toEN(s.lat, s.lng);
+          const bRad = (s.segBearing * Math.PI) / 180;
+          const fx = Math.sin(bRad);
+          const fy = Math.cos(bRad);
+          const rx = Math.cos(bRad);
+          const ry = -Math.sin(bRad);
+
+          // Advance chevron smoothly along its segment for living AR motion
+          const slide = pulsePhase * 2.6;
+          const ce = e + fx * slide;
+          const cn = n + fy * slide;
+
+          const tip = projectENU(ce + fx * 0.95, cn + fy * 0.95, 0.12);
+          const tailL = projectENU(ce - fx * 0.55 - rx * 0.56, cn - fy * 0.55 - ry * 0.56, 0.12);
+          const tailC = projectENU(ce - fx * 0.1, cn - fy * 0.1, 0.12);
+          const tailR = projectENU(ce - fx * 0.55 + rx * 0.56, cn - fy * 0.55 + ry * 0.56, 0.12);
+
+          if (tip && tailL && tailC && tailR) {
+            const fade = Math.max(0.14, 1 - s.distAlong / 86);
+            const highlight = idx % 3 === Math.floor((now / 260) % 3) ? 1 : 0.72;
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(tailL.x, tailL.y);
+            ctx.lineTo(tip.x, tip.y);
+            ctx.lineTo(tailR.x, tailR.y);
+            ctx.lineTo(tailC.x, tailC.y);
+            ctx.closePath();
+
+            ctx.fillStyle = isAligned
+              ? `rgba(110, 231, 183, ${(fade * highlight).toFixed(2)})`
+              : `rgba(56, 189, 248, ${(fade * highlight).toFixed(2)})`;
+            ctx.shadowColor = isAligned ? '#10b981' : '#0ea5e9';
+            ctx.shadowBlur = 12;
+            ctx.fill();
+
+            ctx.strokeStyle = `rgba(255, 255, 255, ${(fade * 0.95).toFixed(2)})`;
+            ctx.lineWidth = Math.max(1, 2.2 - s.distAlong / 50);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+
+        // 4. Draw Floating 3D Holographic Destination Beacon & Portal Card in the Sky Ahead!
+        const realDist =
+          curRoute?.distanceMeters ??
+          haversineMeters(curPos.lat, curPos.lng, curTarget.lat, curTarget.lng);
+        const [rawTe, rawTn] = toEN(curTarget.lat, curTarget.lng);
+        const horizDist = Math.max(1, Math.hypot(rawTe, rawTn));
+        // Clamp visual beacon projection distance to 16..46m so far stations stay clearly legible on horizon
+        const clampedDist = Math.min(46, Math.max(14, horizDist));
+        const scaleRatio = clampedDist / horizDist;
+        const beaconE = rawTe * scaleRatio;
+        const beaconN = rawTn * scaleRatio;
+
+        const groundFoot = projectENU(beaconE, beaconN, 0);
+        const pinCard = projectENU(beaconE, beaconN, 4.2 + clampedDist * 0.08);
+
+        if (pinCard) {
+          // Glowing vertical laser anchor pillar from street entrance up to floating AR card
+          if (groundFoot) {
+            const beamGrad = ctx.createLinearGradient(0, pinCard.y, 0, groundFoot.y);
+            beamGrad.addColorStop(0, 'rgba(56, 189, 248, 0.95)');
+            beamGrad.addColorStop(1, 'rgba(16, 185, 129, 0.15)');
+            ctx.strokeStyle = beamGrad;
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(pinCard.x, pinCard.y + 24);
+            ctx.lineTo(groundFoot.x, groundFoot.y);
+            ctx.stroke();
+
+            // Pulsing ground target ring at destination entrance
+            const pulseR = 10 + ((now / 45) % 14);
+            ctx.strokeStyle = 'rgba(52, 211, 153, 0.85)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.ellipse(groundFoot.x, groundFoot.y, pulseR * 1.5, pulseR * 0.55, 0, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+
+          // Floating AR Destination Signboard Card
+          const tName = pickLang(curLang, curTarget.nameTc, curTarget.nameSc, curTarget.nameEn);
+          const distStr = formatDistance(realDist, curLang);
+          const upcoming = etasRef.current
+            .map((e) => e.minutes)
+            .filter((m): m is number => m !== null)
+            .sort((a, b) => a - b)[0];
+          const etaSub =
+            upcoming !== undefined
+              ? curLang === 'en'
+                ? ` · Next ${upcoming <= 0 ? 'Arr' : `${upcoming}m`}`
+                : ` · 下班 ${upcoming <= 0 ? '即將到站' : `${upcoming}分`}`
+              : '';
+          const subLine = `${distStr}${etaSub}`;
+
+          ctx.font = '800 13.5px Inter, "PingFang HK", "Noto Sans TC", sans-serif';
+          const titleW = ctx.measureText(tName).width;
+          ctx.font = '700 11px Inter, "PingFang HK", "Noto Sans TC", sans-serif';
+          const subW = ctx.measureText(subLine).width;
+          const cardW = Math.min(250, Math.max(132, Math.max(titleW, subW) + 34));
+          const cardH = 54;
+          const cardX = Math.max(10, Math.min(w - cardW - 10, pinCard.x - cardW / 2));
+          const cardY = Math.max(92, Math.min(h - 175, pinCard.y - cardH / 2));
+          const accentHex = MODE_META[curTarget.mode]?.hex || '#0ea5e9';
+
+          ctx.save();
+          ctx.shadowColor = 'rgba(2, 6, 23, 0.72)';
+          ctx.shadowBlur = 18;
+          ctx.fillStyle = 'rgba(9, 16, 32, 0.92)';
+          ctx.beginPath();
+          ctx.roundRect(cardX, cardY, cardW, cardH, 14);
+          ctx.fill();
+
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = isAligned ? '#34d399' : accentHex;
+          ctx.stroke();
+
+          // Mode color top accent pill bar
+          ctx.fillStyle = accentHex;
+          ctx.beginPath();
+          ctx.roundRect(cardX + 10, cardY + 8, 6, cardH - 16, 3);
+          ctx.fill();
+
+          ctx.shadowBlur = 0;
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '800 13.5px Inter, "PingFang HK", "Noto Sans TC", sans-serif';
+          ctx.fillText(tName.slice(0, 16), cardX + 23, cardY + 24);
+
+          ctx.fillStyle = '#fde047';
+          ctx.font = '800 11.5px Inter, "PingFang HK", "Noto Sans TC", sans-serif';
+          ctx.fillText(subLine, cardX + 23, cardY + 42);
+          ctx.restore();
+        }
+
+        // 5. Off-Screen Left / Right AR Turn Prompt (when user is facing > 24° away from next footpath waypoint!)
+        if (Math.abs(relTurn) > 24) {
+          const turnRight = relTurn > 0;
+          const degAbs = Math.round(Math.abs(relTurn));
+          const badgeTxt =
+            curLang === 'en'
+              ? turnRight
+                ? `Turn Right ${degAbs}° ▶`
+                : `◀ Turn Left ${degAbs}°`
+              : turnRight
+                ? `請向右轉 ${degAbs}° ▶`
+                : `◀ 請向左轉 ${degAbs}°`;
+
+          ctx.save();
+          ctx.font = '900 13px Inter, "PingFang HK", "Noto Sans TC", sans-serif';
+          const tw = ctx.measureText(badgeTxt).width + 26;
+          const bx = turnRight ? w - tw - 12 : 12;
+          const by = cy - 18;
+          const bob = Math.sin(now / 180) * 4 * (turnRight ? 1 : -1);
+
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.94)';
+          ctx.shadowColor = 'rgba(0,0,0,0.5)';
+          ctx.shadowBlur = 14;
+          ctx.beginPath();
+          ctx.roundRect(bx + bob, by, tw, 36, 18);
+          ctx.fill();
+
+          ctx.shadowBlur = 0;
+          ctx.fillStyle = '#0f172a';
+          ctx.fillText(badgeTxt, bx + bob + 13, by + 23);
+          ctx.restore();
+        }
+
+        // 6. Mini Top-Down AR Radar Compass (top-right below header)
+        const rSize = 38;
+        const rxCenter = w - rSize - 14;
+        const ryCenter = 152;
+
+        ctx.save();
+        ctx.fillStyle = 'rgba(9, 15, 28, 0.82)';
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.5)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(rxCenter, ryCenter, rSize, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        // 58° Camera FOV cone pointing straight UP on radar
+        ctx.fillStyle = isAligned ? 'rgba(16, 185, 129, 0.28)' : 'rgba(56, 189, 248, 0.25)';
+        ctx.beginPath();
+        ctx.moveTo(rxCenter, ryCenter);
+        ctx.arc(
+          rxCenter,
+          ryCenter,
+          rSize - 3,
+          (-90 - 29) * (Math.PI / 180),
+          (-90 + 29) * (Math.PI / 180),
+        );
+        ctx.closePath();
+        ctx.fill();
+
+        // Rotating North "N" indicator on radar rim
+        const northAngle = (-90 - camYawDeg) * (Math.PI / 180);
+        const nx = rxCenter + Math.cos(northAngle) * (rSize - 9);
+        const ny = ryCenter + Math.sin(northAngle) * (rSize - 9);
+        ctx.fillStyle = '#f87171';
+        ctx.font = '900 9px Inter, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('N', nx, ny);
+
+        // Target dot on radar
+        const targetBrg = bearingDeg(curPos.lat, curPos.lng, curTarget.lat, curTarget.lng);
+        const tRelRad = ((targetBrg - camYawDeg - 90) * Math.PI) / 180;
+        const dotR = Math.min(rSize - 8, Math.max(8, (realDist / 180) * (rSize - 8)));
+        const tx = rxCenter + Math.cos(tRelRad) * dotR;
+        const ty = ryCenter + Math.sin(tRelRad) * dotR;
+        ctx.fillStyle = '#fde047';
+        ctx.beginPath();
+        ctx.arc(tx, ty, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // User center dot
+        ctx.fillStyle = '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(rxCenter, ryCenter, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      ctx.restore();
+      rafId = requestAnimationFrame(render);
+    };
+
+    rafId = requestAnimationFrame(render);
+    return () => cancelAnimationFrame(rafId);
+  }, [open]);
+
+  // Touch / Mouse horizontal & vertical drag calibration on the AR viewport
+  const handlePointerDown = (clientX: number, clientY: number) => {
+    dragStartRef.current = {
+      x: clientX,
+      y: clientY,
+      yaw: yawOffsetRef.current,
+      tilt: tiltDegRef.current,
+    };
+  };
+
+  const handlePointerMove = (clientX: number, clientY: number) => {
+    if (!dragStartRef.current) return;
+    const dx = clientX - dragStartRef.current.x;
+    const dy = clientY - dragStartRef.current.y;
+    yawOffsetRef.current = dragStartRef.current.yaw - dx * 0.35;
+    if (!hasLiveSensorRef.current) {
+      tiltDegRef.current = Math.max(-28, Math.min(16, dragStartRef.current.tilt + dy * 0.12));
+    }
+    if (Math.abs(yawOffsetRef.current) >= 3 && !hasManualCalibration) {
+      setHasManualCalibration(true);
+    }
+  };
+
+  const handlePointerUp = () => {
+    dragStartRef.current = null;
+  };
+
+  // Live HUD summary stats (recomputed only when GPS position or route changes — low frequency!)
+  const hudStats = useMemo(() => {
+    if (!target || !position) return null;
+    const dist =
+      walkRoute?.distanceMeters ??
+      haversineMeters(position.lat, position.lng, target.lat, target.lng);
+    // Barrier-free mode uses a relaxed 1.0 m/s elevator/ramp pace instead of 1.3 m/s
+    const paceMps = barrierFree ? 1.0 : 1.3;
+    const mins = barrierFree
+      ? Math.max(1, Math.round(dist / (paceMps * 60)))
+      : walkRoute?.durationMinutes ?? Math.max(1, Math.round(dist / 78));
+    const brg = bearingDeg(position.lat, position.lng, target.lat, target.lng);
+    const dirTxt = cardinalLabel(brg, lang);
+
+    const upcoming = targetEtas
+      .map((e) => e.minutes)
+      .filter((m): m is number => m !== null)
+      .sort((a, b) => a - b);
+
+    let catchText: string | null = null;
+    let catchTone = 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40';
+    if (upcoming.length > 0) {
+      const first = upcoming[0];
+      if (first >= mins + 1) {
+        catchText =
+          lang === 'en'
+            ? `Next in ${first}m · Catchable!`
+            : `下班車 ${first} 分鐘 · 時間充裕趕得上`;
+      } else if (first >= mins - 1) {
+        catchText =
+          lang === 'en'
+            ? `Next in ${first}m · Tight connection`
+            : `下班車 ${first} 分鐘 · 加快腳步可趕上`;
+        catchTone = 'bg-amber-500/20 text-amber-300 border-amber-400/40';
+      } else if (upcoming[1] !== undefined) {
+        catchText =
+          lang === 'en'
+            ? `Catch following service in ${upcoming[1]}m`
+            : `建議乘搭下一班（${upcoming[1]} 分鐘後到站）`;
+        catchTone = 'bg-sky-500/20 text-sky-200 border-sky-400/40';
+      }
+    }
+
+    // Pokeguide-style MTR Exit & Concourse efficiency hint when heading to/from MTR
+    let mtrTip: string | null = null;
+    if (target.mode === 'MTR') {
+      const approachDir = cardinalLabel((brg + 180) % 360, lang);
+      mtrTip = barrierFree
+        ? lang === 'en'
+          ? `Barrier-Free Tip: Approach ${target.nameEn} from the ${approachDir} entrance & follow ♿ Lift signs to concourse.`
+          : `無障礙港鐵提示：您正由車站${approachDir}方接近，進站請留意地面 ♿ 升降機入口直達大堂及月台。`
+        : lang === 'en'
+          ? `Pokeguide MTR Tip: Enter via the nearest ${approachDir}-side station exit & board mid-platform escalators for fastest transfer.`
+          : `港鐵進站捷徑提示：建議使用朝${approachDir}方向的最近地面出入口進站，落月台後可選近扶手電梯車卡方便轉乘。`;
+    } else if (placeHint?.nearestMtrNameTc) {
+      const mtrName = lang === 'en' ? placeHint.nearestMtrNameEn : placeHint.nearestMtrNameTc;
+      mtrTip =
+        lang === 'en'
+          ? `Nearest MTR: ${mtrName} (${placeHint.nearestMtrDistMeters}m) — follow the glowing AR sidewalk arrows to entrance.`
+          : `最近港鐵站：${mtrName}站（約 ${placeHint.nearestMtrDistMeters}m）· 請跟隨畫面地面發光箭咀直達目的地門口。`;
+    }
+
+    return { dist, mins, brg, dirTxt, catchText, catchTone, mtrTip };
+  }, [target, position, walkRoute, targetEtas, barrierFree, lang, placeHint]);
+
+  if (!open || !target) return null;
+
+  const targetName = pickLang(lang, target.nameTc, target.nameSc, target.nameEn);
+  const nextStepInstruction =
+    walkRoute?.steps[0]?.instruction ||
+    (hudStats
+      ? lang === 'en'
+        ? `Follow AR arrows ${hudStats.dirTxt} toward ${targetName}`
+        : `請跟隨地面 AR 箭咀往${hudStats.dirTxt}方步行前往 ${targetName}`
+      : '');
+
+  return (
+    <div className="fixed inset-0 z-[1500] bg-slate-950 text-white overflow-hidden select-none flex flex-col">
+      {/* LIVE REAR CAMERA VIDEO STREAM */}
+      <video
+        ref={videoRef}
+        playsInline
+        muted
+        autoPlay
+        className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ${
+          cameraMode === 'live' ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        }`}
+      />
+
+      {/* 60FPS 3D PERSPECTIVE AR FOOTPATH & BEACON OVERLAY CANVAS */}
+      <canvas
+        ref={canvasRef}
+        onMouseDown={(e) => handlePointerDown(e.clientX, e.clientY)}
+        onMouseMove={(e) => handlePointerMove(e.clientX, e.clientY)}
+        onMouseUp={handlePointerUp}
+        onMouseLeave={handlePointerUp}
+        onTouchStart={(e) => {
+          const t = e.touches[0];
+          if (t) handlePointerDown(t.clientX, t.clientY);
+        }}
+        onTouchMove={(e) => {
+          const t = e.touches[0];
+          if (t) handlePointerMove(t.clientX, t.clientY);
+        }}
+        onTouchEnd={handlePointerUp}
+        className="absolute inset-0 w-full h-full z-10 touch-none cursor-grab active:cursor-grabbing"
+      />
+
+      {/* TOP POKEGUIDE-STYLE AR STREET TURN & MTR SMART TIP HUD */}
+      <div className="relative z-20 px-3 pt-safe pb-2 space-y-2 pointer-events-none">
+        <div className="flex items-start justify-between gap-2">
+          {/* Primary Next-Turn Signboard */}
+          <div className="pointer-events-auto flex-1 min-w-0 rounded-2xl bg-slate-950/88 backdrop-blur-xl border border-emerald-400/45 shadow-2xl px-3.5 py-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/35 text-[10px] font-black tracking-wide">
+                <Sparkles className="w-3 h-3" />
+                <span>{lang === 'en' ? 'AR LIVE GUIDE' : 'AR 實景步行導航'}</span>
+              </span>
+
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-sky-300">
+                <Compass className="w-3 h-3" />
+                <span>
+                  {compassActive
+                    ? lang === 'en'
+                      ? '3D Gyro Live'
+                      : '3D 陀螺儀同步中'
+                    : lang === 'en'
+                      ? 'Swipe to align'
+                      : '可左右滑動對齊街道'}
+                </span>
+              </span>
+            </div>
+
+            <div className="mt-1.5 flex items-center gap-2">
+              <VehicleSideIcon
+                mode={target.mode}
+                accentColor={MODE_META[target.mode]?.hex}
+                width={22}
+                height={13}
+              />
+              <div className="text-sm font-black text-white truncate">{targetName}</div>
+            </div>
+
+            {nextStepInstruction && (
+              <div className="mt-1 text-xs font-bold text-emerald-300 leading-snug">
+                ↳ {nextStepInstruction}
+              </div>
+            )}
+          </div>
+
+          {/* Close AR Button */}
+          <button
+            type="button"
+            onClick={onClose}
+            className="pointer-events-auto w-11 h-11 rounded-2xl bg-slate-950/90 hover:bg-rose-600 active:bg-rose-600 text-white border border-white/20 shadow-2xl flex items-center justify-center shrink-0 cursor-pointer touch-manipulation transition"
+            title="關閉 AR 實景導航"
+            aria-label="關閉 AR 實景導航"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Pokeguide-style MTR Exit / Optimal Concourse & Barrier-Free Smart Tip */}
+        {hudStats?.mtrTip && (
+          <div className="pointer-events-auto rounded-xl bg-indigo-950/88 backdrop-blur-md border border-indigo-400/40 px-3 py-2 text-[11px] text-indigo-100 font-semibold leading-relaxed shadow-lg">
+            🚇 {hudStats.mtrTip}
+          </div>
+        )}
+
+        {/* iOS 13+ One-Tap Gyroscope / Compass Unlock Prompt */}
+        {needsIosCompassPerm && (
+          <button
+            type="button"
+            onClick={() => void handleRequestIosCompass()}
+            className="pointer-events-auto w-full py-2 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs shadow-xl flex items-center justify-center gap-2 cursor-pointer touch-manipulation"
+          >
+            <Compass className="w-4 h-4" />
+            <span>
+              {lang === 'en'
+                ? 'Tap to Enable iPhone 3D Compass & AR Gyroscope'
+                : '點擊啟用 iPhone 實時 3D 指南針與鏡頭方向感應'}
+            </span>
+          </button>
+        )}
+
+        {/* Waiting for GPS fix banner (with 1-tap network location fallback) */}
+        {!position && (
+          <div className="pointer-events-auto rounded-xl bg-slate-900/92 border border-sky-400/40 px-3 py-2.5 flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-sky-200 flex items-center gap-2">
+              <LocateFixed className="w-4 h-4 animate-spin text-sky-400 shrink-0" />
+              <span>
+                {lang === 'en' ? 'Acquiring GPS position...' : '正在取得實時 GPS 位置...'}
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={onUseIpFallback}
+              className="px-2.5 py-1 rounded-lg bg-sky-500 text-slate-950 text-[11px] font-extrabold shrink-0 cursor-pointer"
+            >
+              {lang === 'en' ? 'Quick Locate' : '快速網絡定位'}
+            </button>
+          </div>
+        )}
+
+        {cameraHint && (
+          <div className="rounded-lg bg-slate-900/75 border border-white/10 px-2.5 py-1 text-[10.5px] text-slate-300 inline-block">
+            {cameraHint}
+          </div>
+        )}
+      </div>
+
+      {/* SPACER */}
+      <div className="flex-1 pointer-events-none" />
+
+      {/* BOTTOM TELEMETRY, ACCESSIBILITY, VOICE & CAMERA CONTROLS */}
+      <div className="relative z-20 px-3 pb-safe pt-2 space-y-2 pointer-events-none">
+        {hasManualCalibration && (
+          <div className="flex justify-center">
+            <button
+              type="button"
+              onClick={() => {
+                yawOffsetRef.current = 0;
+                setHasManualCalibration(false);
+              }}
+              className="pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900/90 border border-sky-400/40 text-[11px] font-bold text-sky-200 shadow-lg cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>{lang === 'en' ? 'Reset Compass Alignment' : '重設手動視角校準'}</span>
+            </button>
+          </div>
+        )}
+
+        <div className="pointer-events-auto rounded-2xl bg-slate-950/90 backdrop-blur-xl border border-white/15 shadow-2xl p-3 space-y-2.5">
+          {/* Distance, Walking Minutes & Next Transit Catchability */}
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-baseline gap-2">
+              <span className="text-2xl font-black text-amber-300 tabular-nums leading-none">
+                {hudStats ? formatDistance(hudStats.dist, lang) : '--'}
+              </span>
+              <span className="text-xs font-bold text-slate-300 flex items-center gap-1">
+                <Footprints className="w-3.5 h-3.5 text-sky-400" />
+                <span>
+                  {hudStats
+                    ? lang === 'en'
+                      ? `~${hudStats.mins} min walk`
+                      : `約 ${hudStats.mins} 分鐘步行`
+                    : getModeLabel(target.mode, lang)}
+                </span>
+              </span>
+            </div>
+
+            {hudStats?.catchText && (
+              <span className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-extrabold border ${hudStats.catchTone}`}>
+                {hudStats.catchText}
+              </span>
+            )}
+          </div>
+
+          {/* Action Toggles Row: Barrier-Free, Voice Guidance, Live Camera / 3D Virtual, Return to 3D Map */}
+          <div className="grid grid-cols-4 gap-1.5">
+            <button
+              type="button"
+              onClick={() => setBarrierFree((v) => !v)}
+              className={`py-2 px-2 rounded-xl text-[10.5px] font-extrabold flex flex-col items-center justify-center gap-1 border transition cursor-pointer touch-manipulation ${
+                barrierFree
+                  ? 'bg-sky-500 text-slate-950 border-sky-300'
+                  : 'bg-white/10 text-slate-200 border-white/10 hover:bg-white/15'
+              }`}
+            >
+              <Accessibility className="w-4 h-4" />
+              <span>{lang === 'en' ? 'Step-Free' : '無障礙優先'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setVoiceEnabled((v) => !v)}
+              className={`py-2 px-2 rounded-xl text-[10.5px] font-extrabold flex flex-col items-center justify-center gap-1 border transition cursor-pointer touch-manipulation ${
+                voiceEnabled
+                  ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                  : 'bg-white/10 text-slate-200 border-white/10 hover:bg-white/15'
+              }`}
+            >
+              {voiceEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+              <span>{lang === 'en' ? 'Voice' : '語音導航'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (cameraMode === 'live') {
+                  if (streamRef.current) {
+                    streamRef.current.getTracks().forEach((t) => t.stop());
+                    streamRef.current = null;
+                  }
+                  setCameraMode('virtual');
+                } else {
+                  void startCamera();
+                }
+              }}
+              className={`py-2 px-2 rounded-xl text-[10.5px] font-extrabold flex flex-col items-center justify-center gap-1 border transition cursor-pointer touch-manipulation ${
+                cameraMode === 'live'
+                  ? 'bg-indigo-600 text-white border-indigo-400'
+                  : 'bg-white/10 text-slate-200 border-white/10 hover:bg-white/15'
+              }`}
+            >
+              {cameraMode === 'live' ? <Camera className="w-4 h-4" /> : <CameraOff className="w-4 h-4" />}
+              <span>{cameraMode === 'live' ? (lang === 'en' ? 'Live Cam' : '實景鏡頭') : lang === 'en' ? '3D Virtual' : '虛擬實景'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="py-2 px-2 rounded-xl text-[10.5px] font-extrabold flex flex-col items-center justify-center gap-1 bg-rose-600/90 hover:bg-rose-500 text-white border border-rose-400/50 transition cursor-pointer touch-manipulation"
+            >
+              <X className="w-4 h-4" />
+              <span>{lang === 'en' ? 'Exit AR' : '返回地圖'}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

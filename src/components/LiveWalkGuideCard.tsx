@@ -1,4 +1,5 @@
 import {
+  Camera,
   Compass,
   Crosshair,
   Footprints,
@@ -45,6 +46,7 @@ interface LiveWalkGuideCardProps {
   onRequestCompass: () => void;
   onUseIpFallback: () => void;
   onTogglePickMode: () => void;
+  onOpenArGuide: () => void;
   onStopWalk: () => void;
   onStopTracking: () => void;
 }
@@ -67,6 +69,7 @@ export function LiveWalkGuideCard({
   onRequestCompass,
   onUseIpFallback,
   onTogglePickMode,
+  onOpenArGuide,
   onStopWalk,
   onStopTracking,
 }: LiveWalkGuideCardProps) {
@@ -353,6 +356,22 @@ export function LiveWalkGuideCard({
                 )}
               </div>
             )}
+
+            {/* Pokeguide-style 1-Tap Fullscreen Live Camera AR Guide Launcher */}
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={onOpenArGuide}
+                className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-emerald-400 via-teal-400 to-sky-400 hover:from-emerald-300 hover:to-sky-300 text-slate-950 font-black text-xs shadow-lg flex items-center justify-center gap-2 cursor-pointer touch-manipulation transition"
+              >
+                <Camera className="w-4 h-4 shrink-0" />
+                <span>
+                  {lang === 'en'
+                    ? 'Launch AR Live Camera Walking Guide'
+                    : '開啟 AR 實景鏡頭步行導航（Pokeguide 模式）'}
+                </span>
+              </button>
+            </div>
           </div>
         )}
 

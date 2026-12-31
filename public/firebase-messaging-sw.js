@@ -1,5 +1,5 @@
 /* Unified PWA + Firebase Cloud Messaging (FCM) Service Worker */
-const CACHE_NAME = 'hk-live-transit-v5';
+const CACHE_NAME = 'hk-live-transit-v6';
 const MAP_ASSET_CACHE = 'hk-map-assets-v1';
 const APP_SHELL = ['/', '/manifest.webmanifest', '/icons/icon.svg', '/icons/icon-192.png', '/icons/icon-512.png'];
 

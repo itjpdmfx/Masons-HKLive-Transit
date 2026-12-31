@@ -4,7 +4,7 @@ import path from 'node:path';
 import express from 'express';
 import cors from 'cors';
 import compression from 'compression';
-import type { TransportMode } from '../shared/types.js';
+import type { HkPlaceDestination, TransportMode } from '../shared/types.js';
 import { MTR_LINES, MTR_STATIONS, getMtrLineGeometry } from './data/mtrData.js';
 import { transitDataService } from './services/transitDataService.js';
 import { roadTrafficService } from './services/roadTrafficService.js';
@@ -229,6 +229,128 @@ app.get('/api/geo/ip', async (_req, res) => {
     countryCode: 'HK',
     accuracyMeters: 2000,
   });
+});
+
+// Official HKSAR Government Address Lookup Service (ALS) landmark/building search for Pokeguide-style AR walking destinations
+app.get('/api/places/search', async (req, res) => {
+  const q = String(req.query.q ?? '').trim();
+  if (q.length < 2) {
+    res.json({ places: [] as HkPlaceDestination[] });
+    return;
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4200);
+    const alsRes = await fetch(
+      `https://www.als.gov.hk/lookup?q=${encodeURIComponent(q)}&n=6`,
+      {
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      },
+    );
+    clearTimeout(timer);
+
+    if (!alsRes.ok) {
+      res.json({ places: [] as HkPlaceDestination[] });
+      return;
+    }
+
+    const raw = (await alsRes.json()) as {
+      SuggestedAddress?: Array<{
+        Address?: {
+          PremisesAddress?: {
+            ChiPremisesAddress?: {
+              BuildingName?: string;
+              Region?: string;
+              ChiDistrict?: { DcDistrict?: string };
+              ChiEstate?: { EstateName?: string };
+              ChiStreet?: { StreetName?: string; BuildingNoFrom?: string };
+            };
+            EngPremisesAddress?: {
+              BuildingName?: string;
+              Region?: string;
+              EngDistrict?: { DcDistrict?: string };
+              EngEstate?: { EstateName?: string };
+              EngStreet?: { StreetName?: string; BuildingNoFrom?: string };
+            };
+            GeospatialInformation?: {
+              Latitude?: string;
+              Longitude?: string;
+            };
+          };
+        };
+      }>;
+    };
+
+    const mtrList = Object.values(MTR_STATIONS);
+    const seen = new Set<string>();
+    const places: HkPlaceDestination[] = [];
+
+    for (const item of raw.SuggestedAddress ?? []) {
+      const prem = item.Address?.PremisesAddress;
+      const lat = Number(prem?.GeospatialInformation?.Latitude);
+      const lng = Number(prem?.GeospatialInformation?.Longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+
+      const dedupKey = `${lat.toFixed(4)}:${lng.toFixed(4)}`;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+
+      const chi = prem?.ChiPremisesAddress;
+      const eng = prem?.EngPremisesAddress;
+
+      const chiStreetFull = chi?.ChiStreet?.StreetName
+        ? `${chi.ChiStreet.StreetName}${chi.ChiStreet.BuildingNoFrom ? `${chi.ChiStreet.BuildingNoFrom}號` : ''}`
+        : '';
+      const engStreetFull = eng?.EngStreet?.StreetName
+        ? `${eng.EngStreet.BuildingNoFrom ? `${eng.EngStreet.BuildingNoFrom} ` : ''}${eng.EngStreet.StreetName}`
+        : '';
+
+      const nameTc =
+        chi?.BuildingName || chi?.ChiEstate?.EstateName || chiStreetFull || q;
+      const nameEn =
+        eng?.BuildingName || eng?.EngEstate?.EstateName || engStreetFull || nameTc;
+
+      const addressTc = [chi?.ChiDistrict?.DcDistrict, chi?.ChiEstate?.EstateName, chiStreetFull]
+        .filter((part, idx, arr) => Boolean(part) && part !== nameTc && arr.indexOf(part) === idx)
+        .join(' · ');
+      const addressEn = [engStreetFull, eng?.EngEstate?.EstateName, eng?.EngDistrict?.DcDistrict]
+        .filter((part, idx, arr) => Boolean(part) && part !== nameEn && arr.indexOf(part) === idx)
+        .join(', ');
+
+      // Find nearest MTR station for Pokeguide-style transit + AR last-mile guidance
+      let bestMtr = mtrList[0];
+      let bestDist = Infinity;
+      for (const st of mtrList) {
+        const d = haversineMeters(lat, lng, st.lat, st.lng);
+        if (d < bestDist) {
+          bestDist = d;
+          bestMtr = st;
+        }
+      }
+
+      places.push({
+        id: `PLACE:${lat.toFixed(5)},${lng.toFixed(5)}`,
+        nameTc,
+        nameEn,
+        addressTc: addressTc || chi?.Region || '香港',
+        addressEn: addressEn || eng?.Region || 'Hong Kong',
+        lat,
+        lng,
+        nearestMtrCode: bestMtr?.code,
+        nearestMtrNameTc: bestMtr?.nameTc,
+        nearestMtrNameEn: bestMtr?.nameEn,
+        nearestMtrDistMeters: Number.isFinite(bestDist) ? Math.round(bestDist) : undefined,
+        nearestMtrPrimaryLine: bestMtr?.lines[0],
+      });
+    }
+
+    res.setHeader('Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=86400');
+    res.json({ places });
+  } catch {
+    res.json({ places: [] as HkPlaceDestination[] });
+  }
 });
 
 app.get('/api/route-detail', async (req, res) => {

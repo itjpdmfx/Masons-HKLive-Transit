@@ -74,7 +74,7 @@ export const UI_TEXT = {
   'zh-CN': {
     appName: '香港实时交通地图',
     appSub: 'HK Live Transit · 巴士 / 港铁 / 路况',
-    searchPlaceholder: '输入巴士编号 (1A, 968, A21)、港铁线或站名 (旺角, 中环)...',
+    searchPlaceholder: '输入路线 (1A, 968)、车站或香港地标 AR 导航 (朗豪坊, 旺角)...',
     allModes: '全部',
     nearby: '附近车站',
     locating: '定位中...',
@@ -112,7 +112,7 @@ export const UI_TEXT = {
   'zh-HK': {
     appName: '香港實時交通地圖',
     appSub: 'HK Live Transit · 巴士 / 港鐵 / 路況',
-    searchPlaceholder: '輸入巴士編號 (1A, 968, A21)、港鐵綫或站名 (旺角, 中環)...',
+    searchPlaceholder: '輸入路線 (1A, 968)、車站或香港地標 AR 導航 (朗豪坊, 旺角)...',
     allModes: '全部',
     nearby: '附近車站',
     locating: '定位中...',
@@ -150,7 +150,7 @@ export const UI_TEXT = {
   en: {
     appName: 'HK Live Transit',
     appSub: 'Real-Time Bus, MTR, Minibus & Traffic',
-    searchPlaceholder: 'Search route (1A, 968, A21, TWL) or stop (Mong Kok, Central)...',
+    searchPlaceholder: 'Search route (1A, TWL), stop, or HK landmark for AR guide...',
     allModes: 'All',
     nearby: 'Nearby',
     locating: 'Locating...',

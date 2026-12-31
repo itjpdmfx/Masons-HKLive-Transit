@@ -268,4 +268,20 @@ export interface WalkRouteResponse {
   steps: WalkRouteStep[];
 }
 
+export interface HkPlaceDestination {
+  id: string;
+  nameTc: string;
+  nameEn: string;
+  addressTc: string;
+  addressEn: string;
+  lat: number;
+  lng: number;
+  nearestMtrCode?: string;
+  nearestMtrNameTc?: string;
+  nearestMtrNameEn?: string;
+  nearestMtrDistMeters?: number;
+  nearestMtrPrimaryLine?: string;
+}
+
+
 
