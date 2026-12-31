@@ -105,7 +105,7 @@ export const api = {
     return getJson<StopEtaResponse>(`/api/eta?${sp.toString()}`);
   },
 
-  getMtrNetwork: () => getJson<MtrNetworkOverlay>('/api/mtr/network'),
+  getMtrNetwork: () => getJson<MtrNetworkOverlay>('/api/mtr/network?v=2'),
 
   getLiveTraffic: () => getJson<TrafficSummaryResponse>('/api/traffic/live'),
 

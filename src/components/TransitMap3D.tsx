@@ -859,21 +859,32 @@ export function TransitMap3D({
           id: 'mtr-net-exits-layer',
           type: 'symbol',
           source: 'mtr-network-exits',
-          minzoom: 14.1,
+          minzoom: 14.15,
           filter: ['!', ['boolean', ['get', 'focused'], false]],
           layout: {
             'symbol-sort-key': ['get', 'sortKey'],
             'icon-image': 'hk-mtr-exit-shield',
             'icon-text-fit': 'both',
-            'icon-text-fit-padding': [2, 5, 2, 5],
+            'icon-text-fit-padding': [2, 5.5, 2, 5.5],
             'icon-rotation-alignment': 'viewport',
-            'text-field': ['step', ['zoom'], ['get', 'compactLabel'], 15.15, ['get', 'fullLabel']],
+            'icon-padding': 2,
+            'text-field': ['step', ['zoom'], ['get', 'compactLabel'], 15.3, ['get', 'fullLabel']],
             'text-font': ['Noto Sans Bold'],
-            'text-size': ['interpolate', ['linear'], ['zoom'], 14.1, 10, 16, 11.5],
-            'text-anchor': 'bottom',
-            'text-offset': [0, -0.45],
+            'text-size': ['interpolate', ['linear'], ['zoom'], 14.15, 10, 16.5, 11.2],
+            'text-max-width': 24,
+            'text-variable-anchor': [
+              'bottom',
+              'top',
+              'right',
+              'left',
+              'bottom-right',
+              'bottom-left',
+              'top-right',
+              'top-left',
+            ],
+            'text-radial-offset': 0.55,
             'text-rotation-alignment': 'viewport',
-            'text-padding': 3,
+            'text-padding': 2,
           },
           paint: {
             'text-color': '#fefce8',
@@ -891,19 +902,29 @@ export function TransitMap3D({
           minzoom: 13.3,
           filter: ['boolean', ['get', 'focused'], false],
           layout: {
-            'symbol-sort-key': 0,
+            'symbol-sort-key': ['get', 'sortKey'],
             'icon-image': 'hk-mtr-exit-shield-focus',
             'icon-text-fit': 'both',
-            'icon-text-fit-padding': [2.5, 5.5, 2.5, 5.5],
+            'icon-text-fit-padding': [2.5, 6, 2.5, 6],
             'icon-rotation-alignment': 'viewport',
-            'icon-allow-overlap': true,
-            'text-allow-overlap': true,
-            'text-field': ['step', ['zoom'], ['get', 'compactLabel'], 14.8, ['get', 'fullLabel']],
+            'icon-padding': 2,
+            'text-field': ['step', ['zoom'], ['get', 'compactLabel'], 15.2, ['get', 'fullLabel']],
             'text-font': ['Noto Sans Bold'],
-            'text-size': ['interpolate', ['linear'], ['zoom'], 13.3, 10.5, 16, 12],
-            'text-anchor': 'bottom',
-            'text-offset': [0, -0.5],
+            'text-size': ['interpolate', ['linear'], ['zoom'], 13.3, 10.5, 16.5, 11.8],
+            'text-max-width': 24,
+            'text-variable-anchor': [
+              'bottom',
+              'top',
+              'right',
+              'left',
+              'bottom-right',
+              'bottom-left',
+              'top-right',
+              'top-left',
+            ],
+            'text-radial-offset': 0.6,
             'text-rotation-alignment': 'viewport',
+            'text-padding': 2,
           },
           paint: {
             'text-color': '#ffffff',
@@ -1085,14 +1106,10 @@ export function TransitMap3D({
         map.getCanvas().style.cursor = pickModeRef.current ? 'crosshair' : '';
       });
 
-      const handleMtrExitClick = (e: maplibregl.MapLayerMouseEvent) => {
-        if (pickModeRef.current) return;
-        const f = e.features?.[0];
-        if (!f?.properties) return;
-        const exitId = String(f.properties.id || '');
+      const openMtrExitPopupById = (exitId: string) => {
         const net = mtrNetworkRef.current;
         const exitObj = net?.exits?.find((ex) => ex.id === exitId);
-        if (!exitObj) return;
+        if (!exitObj) return false;
 
         const st = net?.stations.find((s) => s.code === exitObj.stationCode);
         const curLang = langRef.current;
@@ -1155,14 +1172,32 @@ export function TransitMap3D({
           .setLngLat([exitObj.lng, exitObj.lat])
           .setDOMContent(wrap)
           .addTo(map);
+        return true;
       };
 
-      for (const exitLayerId of [
-        'mtr-net-exits-layer',
+      const exitHitLayers = [
         'mtr-net-exits-focused-layer',
+        'mtr-net-exits-layer',
         'mtr-net-exits-dot-layer',
-      ]) {
-        map.on('click', exitLayerId, handleMtrExitClick);
+      ];
+      map.on('click', (e: maplibregl.MapMouseEvent) => {
+        if (pickModeRef.current) return;
+        const activeExitLayers = exitHitLayers.filter((id) => Boolean(map.getLayer(id)));
+        if (activeExitLayers.length === 0) return;
+        const hits = map.queryRenderedFeatures(
+          [
+            [e.point.x - 8, e.point.y - 8],
+            [e.point.x + 8, e.point.y + 8],
+          ],
+          { layers: activeExitLayers },
+        );
+        const exitId = String(hits[0]?.properties?.id || '');
+        if (exitId) {
+          openMtrExitPopupById(exitId);
+        }
+      });
+
+      for (const exitLayerId of exitHitLayers) {
         map.on('mouseenter', exitLayerId, () => {
           map.getCanvas().style.cursor = 'pointer';
         });
@@ -1381,24 +1416,34 @@ export function TransitMap3D({
         let compactLabel: string;
         let fullLabel: string;
         if (lm) {
+          // Use concise primary landmark on map badges so pills stay sleek single-line without overlapping
+          const primaryLm = lm.split(/\s*\/\s*/)[0].trim();
           const shortLm =
             lang === 'en'
-              ? lm.length > 16
-                ? `${lm.slice(0, 15)}…`
-                : lm
-              : lm.length > 8
-                ? `${lm.slice(0, 8)}…`
-                : lm;
+              ? primaryLm.length > 15
+                ? `${primaryLm.slice(0, 14)}…`
+                : primaryLm
+              : primaryLm.length > 7
+                ? `${primaryLm.slice(0, 7)}…`
+                : primaryLm;
+          const medLm =
+            lang === 'en'
+              ? primaryLm.length > 22
+                ? `${primaryLm.slice(0, 21)}…`
+                : primaryLm
+              : primaryLm.length > 10
+                ? `${primaryLm.slice(0, 10)}…`
+                : primaryLm;
           compactLabel = `${ex.ref}${acc} ${shortLm}`;
           fullLabel =
             lang === 'en'
-              ? `Exit ${ex.ref}${acc} · ${lm}`
-              : `${ex.ref}出口${acc} · ${lm}`;
+              ? `Exit ${ex.ref}${acc} · ${medLm}`
+              : `${ex.ref}出口${acc} · ${medLm}`;
         } else {
           compactLabel = lang === 'en' ? `Exit ${ex.ref}${acc}` : `${ex.ref}出口${acc}`;
           fullLabel =
             lang === 'en'
-              ? `${stName} Exit ${ex.ref}${acc}`
+              ? `${stName} ${ex.ref}${acc}`
               : `${stName} ${ex.ref}出口${acc}`;
         }
 
