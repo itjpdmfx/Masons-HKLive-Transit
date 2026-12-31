@@ -33,6 +33,7 @@ import type {
 } from '../../shared/types';
 import { MODE_META, UI_TEXT, getModeLabel, pickLang } from '../i18n';
 import { LiveLineVisualizer } from './LiveLineVisualizer';
+import { VehicleSideIcon } from './VehicleSideIcon';
 import { bearingDeg, cardinalLabel, estimateWalkMinutes, haversineMeters, relativeAngleDeg } from '../utils/geo';
 
 const SEG_TRAFFIC_COLOR: Record<TrafficLevel, string> = {
@@ -624,7 +625,13 @@ export function SearchAndRoutePanel({
                                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-slate-900 text-white text-[10px] font-bold shadow-xs"
                               >
                                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                                <ModeIcon mode={v.mode} className="w-2.5 h-2.5" />
+                                <VehicleSideIcon
+                                  mode={v.mode}
+                                  accentColor={routeDetail?.route.color}
+                                  facingLeft={v.direction === 'REVERSE'}
+                                  width={18}
+                                  height={11}
+                                />
                                 <span>
                                   {v.direction === 'REVERSE' ? '◀' : '▶'} {v.etaToNextStopMin < 0.7 ? '進站' : `${Math.round(v.etaToNextStopMin)}m`}
                                 </span>

@@ -19,6 +19,7 @@ import type {
   UnifiedStop,
 } from '../../shared/types';
 import { pickLang } from '../i18n';
+import { VehicleSideIcon } from './VehicleSideIcon';
 
 interface LiveLineVisualizerProps {
   lang: Language;
@@ -61,10 +62,14 @@ const LEVEL_STYLES: Record<
   },
 };
 
-function VehicleGlyph({ mode }: { mode: RouteDetailResponse['route']['mode'] }) {
-  if (mode === 'MTR' || mode === 'LRT') return <TrainFront className="w-3 h-3" />;
-  if (mode === 'FERRY') return <Ship className="w-3 h-3" />;
-  return <Bus className="w-3 h-3" />;
+function VehicleGlyph({
+  mode,
+  accentColor,
+}: {
+  mode: RouteDetailResponse['route']['mode'];
+  accentColor?: string;
+}) {
+  return <VehicleSideIcon mode={mode} accentColor={accentColor} width={18} height={11} />;
 }
 
 export function LiveLineVisualizer({
@@ -330,10 +335,10 @@ export function LiveLineVisualizer({
                       style={{ left: `${liveRatio * 100}%` }}
                     >
                       <div
-                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-slate-900 text-white text-[9.5px] font-black shadow-md border"
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-slate-900 text-white text-[9.5px] font-black shadow-md border"
                         style={{ borderColor: LEVEL_STYLES[v.trafficStatus].hex }}
                       >
-                        <VehicleGlyph mode={v.mode} />
+                        <VehicleSideIcon mode={v.mode} accentColor={route.color} width={19} height={11} />
                         <span>▶</span>
                       </div>
                     </div>
@@ -427,9 +432,15 @@ export function LiveLineVisualizer({
                         className="absolute bottom-0.5 -translate-x-1/2 z-20 transition-all duration-1000 ease-linear"
                         style={{ left: `${liveRatio * 100}%` }}
                       >
-                        <div className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-slate-800 text-sky-200 text-[9.5px] font-black shadow-md border border-sky-400">
+                        <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-slate-800 text-sky-200 text-[9.5px] font-black shadow-md border border-sky-400">
                           <span>◀</span>
-                          <VehicleGlyph mode={v.mode} />
+                          <VehicleSideIcon
+                            mode={v.mode}
+                            accentColor={route.color}
+                            facingLeft
+                            width={19}
+                            height={11}
+                          />
                         </div>
                       </div>
                     );

@@ -18,6 +18,7 @@ import type { MtrNetworkOverlay } from '../services/api';
 import { pickLang } from '../i18n';
 import { formatDistance } from '../utils/geo';
 import { create2DHumanWithCompassHtml } from '../utils/userAvatarMarker';
+import { createVehicleSideSvg } from './VehicleSideIcon';
 
 interface TransitMapProps {
   darkMode: boolean;
@@ -102,16 +103,6 @@ function interpolateOnPolyline(coords: [number, number][], ratio: number): [numb
     acc += seg;
   }
   return coords[coords.length - 1];
-}
-
-function vehicleSvg(mode: LiveRouteVehicle['mode']): string {
-  if (mode === 'MTR' || mode === 'LRT') {
-    return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="16" rx="3"/><path d="M4 11h16"/><path d="M12 3v8"/><path d="m8 19-2 3"/><path d="m16 19 2 3"/><circle cx="9" cy="15" r="1"/><circle cx="15" cy="15" r="1"/></svg>`;
-  }
-  if (mode === 'FERRY') {
-    return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 21c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1 .6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M19.38 20A11.6 11.6 0 0 0 21 14l-9-4-9 4c0 2.9.94 5.34 2.81 7.76"/><path d="M19 13V7a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v6"/></svg>`;
-  }
-  return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6v6"/><path d="M15 6v6"/><path d="M2 12h19.6"/><path d="M18 18h3s.5-1.7.8-2.8c.1-.4.2-.8.2-1.2 0-.4-.1-.8-.2-1.2l-1.4-5C20.1 6.8 19.1 6 18 6H4a2 2 0 0 0-2 2v10h3"/><circle cx="7" cy="18" r="2"/><path d="M9 18h5"/><circle cx="16" cy="18" r="2"/></svg>`;
 }
 
 export function TransitMap({
@@ -586,20 +577,21 @@ export function TransitMap({
 
       const icon = L.divIcon({
         className: '',
-        iconSize: [74, 28],
-        iconAnchor: [37, 14],
+        iconSize: [88, 28],
+        iconAnchor: [44, 14],
         html: `
           <div style="
             display:inline-flex;align-items:center;gap:4px;
             background:${pillBg};color:#ffffff;
             border:2px solid ${borderCol};
-            border-radius:9999px;padding:3px 7px;
+            border-radius:9999px;padding:2.5px 7px;
             font-size:10.5px;font-weight:800;white-space:nowrap;
             box-shadow:0 6px 16px rgba(15,23,42,0.45);
           ">
             <span style="width:7px;height:7px;border-radius:9999px;background:${dotColor};box-shadow:0 0 6px ${dotColor};display:inline-block;flex-shrink:0;"></span>
-            <span style="display:inline-flex;align-items:center;color:#f8fafc;">${vehicleSvg(v.mode)}</span>
-            <span style="font-size:9px;opacity:0.85;">${arrow}</span>
+            ${isRev ? `<span style="font-size:8.5px;color:#7dd3fc;">${arrow}</span>` : ''}
+            <span style="display:inline-flex;align-items:center;">${createVehicleSideSvg(v.mode, color, isRev, 22, 13)}</span>
+            ${!isRev ? `<span style="font-size:8.5px;opacity:0.85;">${arrow}</span>` : ''}
             <span style="color:#fde047;">${escapeHtml(etaLabel)}</span>
           </div>
         `,

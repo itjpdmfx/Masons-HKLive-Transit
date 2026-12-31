@@ -159,21 +159,22 @@ const GLASS = '#0e2a47';
 const SKIRT = '#0b1220';
 
 const SPECS: Record<TransportMode, VehicleSpec> = {
-  // MTR EMU: brushed-aluminium car body with line-colour livery stripe & streamlined cab nose
+  // MTR EMU: pearl-silver metro cars with bold line-colour livery belt, roof trim & streamlined bullet nose
   MTR: {
     realLength: 22,
     realWidth: 3.1,
     realHeight: 3.9,
-    targetPx: 14,
+    targetPx: 19,
     defaultCars: 8,
-    carGapFrac: 0.07,
-    nose: 0.2,
+    carGapFrac: 0.08,
+    nose: 0.25,
     bands: (c) => [
       { from: 0, to: 0.14, color: SKIRT, widthScale: 0.86, lengthScale: 0.94 },
-      { from: 0.14, to: 0.34, color: c },
-      { from: 0.34, to: 0.5, color: '#cbd5e1' },
-      { from: 0.5, to: 0.8, color: GLASS, widthScale: 0.93, lengthScale: 0.97 },
-      { from: 0.8, to: 1, color: '#e2e8f0' },
+      { from: 0.14, to: 0.4, color: c },
+      { from: 0.4, to: 0.52, color: '#f1f5f9' },
+      { from: 0.52, to: 0.82, color: GLASS, widthScale: 0.93, lengthScale: 0.97 },
+      { from: 0.82, to: 0.9, color: c },
+      { from: 0.9, to: 1, color: '#f8fafc' },
     ],
   },
   // Light Rail: shorter articulated cars, yellow/route livery

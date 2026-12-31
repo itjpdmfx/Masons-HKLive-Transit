@@ -119,6 +119,7 @@ import {
 } from '../utils/geometry3d';
 import { haversineMeters, smoothAngleDeg } from '../utils/geo';
 import { buildPolylineSampler, buildVehicleModel, metersPerPixel } from '../utils/vehicleModel3d';
+import { createVehicleSideSvg } from './VehicleSideIcon';
 import {
   create3DHumanAvatarHtml,
   createGroundCompassConeHtml,
@@ -247,13 +248,6 @@ function buildTrailShieldTextExpr(lang: Language): maplibregl.ExpressionSpecific
     lang === 'en' ? 'Lantau Tr.' : lang === 'zh-CN' ? '凤凰径' : '鳳凰徑',
     ['concat', lang === 'en' ? 'Trail ' : '步道 ', ['to-string', ['get', 'ref']]],
   ];
-}
-
-function vehicleSvg(mode: LiveRouteVehicle['mode']): string {
-  if (mode === 'MTR' || mode === 'LRT') {
-    return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="16" rx="3"/><path d="M4 11h16"/><path d="M12 3v8"/><circle cx="9" cy="15" r="1"/><circle cx="15" cy="15" r="1"/></svg>`;
-  }
-  return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6v6"/><path d="M15 6v6"/><path d="M2 12h19.6"/><path d="M18 18h3s.5-1.7.8-2.8c.1-.4.2-.8.2-1.2 0-.4-.1-.8-.2-1.2l-1.4-5C20.1 6.8 19.1 6 18 6H4a2 2 0 0 0-2 2v10h3"/><circle cx="7" cy="18" r="2"/><path d="M9 18h5"/><circle cx="16" cy="18" r="2"/></svg>`;
 }
 
 export function TransitMap3D({
@@ -1438,23 +1432,26 @@ export function TransitMap3D({
       const inJourney = hasJourney && segIdx >= spanMin && segIdx < spanMax;
       const deck = (inJourney ? 40 : 26) + 0.6;
 
-      // Compact floating live ETA tag hovering above each 3D vehicle
+      // Compact floating live ETA tag hovering above each 3D vehicle (with child-friendly side-profile train/bus!)
       const el = document.createElement('div');
       el.style.pointerEvents = 'none';
+      const isRev = travelSign === -1;
       const etaLabel = v.etaToNextStopMin < 0.7 ? '進站' : `${Math.round(v.etaToNextStopMin)}分`;
       const dot = VEHICLE_TAG_DOT[v.trafficStatus] ?? '#22c55e';
       el.innerHTML = `
         <div style="
-          display:inline-flex;align-items:center;gap:3px;
-          background:rgba(2,6,23,0.86);color:#ffffff;
-          border:1.5px solid ${routeColor};
-          border-radius:9999px;padding:1px 6px;
-          font-size:9.5px;font-weight:800;white-space:nowrap;line-height:1.35;
-          box-shadow:0 4px 12px rgba(2,6,23,0.45);
+          display:inline-flex;align-items:center;gap:4px;
+          background:rgba(2,6,23,0.9);color:#ffffff;
+          border:1.5px solid ${isRev ? '#38bdf8' : routeColor};
+          border-radius:9999px;padding:2px 7px;
+          font-size:10px;font-weight:800;white-space:nowrap;line-height:1.35;
+          box-shadow:0 4px 12px rgba(2,6,23,0.5);
           backdrop-filter:blur(4px);
         ">
-          <span style="width:6px;height:6px;border-radius:9999px;background:${dot};box-shadow:0 0 6px ${dot};display:inline-block;"></span>
-          <span style="display:inline-flex;align-items:center;">${vehicleSvg(v.mode)}</span>
+          <span style="width:6px;height:6px;border-radius:9999px;background:${dot};box-shadow:0 0 6px ${dot};display:inline-block;flex-shrink:0;"></span>
+          ${isRev ? '<span style="font-size:8.5px;color:#7dd3fc;">◀</span>' : ''}
+          <span style="display:inline-flex;align-items:center;">${createVehicleSideSvg(v.mode, routeColor, isRev, 22, 13)}</span>
+          ${!isRev ? '<span style="font-size:8.5px;opacity:0.85;">▶</span>' : ''}
           <span style="color:#fde047;">${escapeHtml(etaLabel)}</span>
         </div>
       `;
