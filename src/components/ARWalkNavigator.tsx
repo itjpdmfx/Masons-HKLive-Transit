@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Accessibility,
+  Building2,
   Camera,
   CameraOff,
   Compass,
@@ -636,27 +637,6 @@ export function ARWalkNavigator({
         const pinCard = projectENU(beaconE, beaconN, 4.2 + clampedDist * 0.08);
 
         if (pinCard) {
-          // Glowing vertical laser anchor pillar from street entrance up to floating AR card
-          if (groundFoot) {
-            const beamGrad = ctx.createLinearGradient(0, pinCard.y, 0, groundFoot.y);
-            beamGrad.addColorStop(0, 'rgba(56, 189, 248, 0.95)');
-            beamGrad.addColorStop(1, 'rgba(16, 185, 129, 0.15)');
-            ctx.strokeStyle = beamGrad;
-            ctx.lineWidth = 3;
-            ctx.beginPath();
-            ctx.moveTo(pinCard.x, pinCard.y + 24);
-            ctx.lineTo(groundFoot.x, groundFoot.y);
-            ctx.stroke();
-
-            // Pulsing ground target ring at destination entrance
-            const pulseR = 10 + ((now / 45) % 14);
-            ctx.strokeStyle = 'rgba(52, 211, 153, 0.85)';
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.ellipse(groundFoot.x, groundFoot.y, pulseR * 1.5, pulseR * 0.55, 0, 0, Math.PI * 2);
-            ctx.stroke();
-          }
-
           // Floating AR Destination Signboard Card
           const tName = pickLang(curLang, curTarget.nameTc, curTarget.nameSc, curTarget.nameEn);
           const distStr = formatDistance(realDist, curLang);
@@ -679,8 +659,28 @@ export function ARWalkNavigator({
           const cardW = Math.min(250, Math.max(132, Math.max(titleW, subW) + 34));
           const cardH = 54;
           const cardX = Math.max(10, Math.min(w - cardW - 10, pinCard.x - cardW / 2));
-          const cardY = Math.max(92, Math.min(h - 175, pinCard.y - cardH / 2));
+          const cardY = Math.max(110, Math.min(h - 235, pinCard.y - cardH / 2));
+          const anchorX = cardX + cardW / 2;
+          const dropBottomY = Math.min(h - 185, cardY + cardH + 36);
           const accentHex = MODE_META[curTarget.mode]?.hex || '#0ea5e9';
+
+          // Crisp vertical laser anchor pillar & pulsing target ring directly beneath the floating AR card
+          const beamGrad = ctx.createLinearGradient(0, cardY + cardH, 0, dropBottomY);
+          beamGrad.addColorStop(0, 'rgba(56, 189, 248, 0.95)');
+          beamGrad.addColorStop(1, 'rgba(16, 185, 129, 0.18)');
+          ctx.strokeStyle = beamGrad;
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.moveTo(anchorX, cardY + cardH);
+          ctx.lineTo(anchorX, dropBottomY);
+          ctx.stroke();
+
+          const pulseR = 8 + ((now / 50) % 10);
+          ctx.strokeStyle = 'rgba(52, 211, 153, 0.85)';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.ellipse(anchorX, dropBottomY, pulseR * 1.45, pulseR * 0.5, 0, 0, Math.PI * 2);
+          ctx.stroke();
 
           ctx.save();
           ctx.shadowColor = 'rgba(2, 6, 23, 0.72)';
@@ -744,10 +744,10 @@ export function ARWalkNavigator({
           ctx.restore();
         }
 
-        // 6. Mini Top-Down AR Radar Compass (top-right below header)
+        // 6. Mini Top-Down AR Radar Compass (bottom-right above control sheet — never overlapped by top banners!)
         const rSize = 38;
         const rxCenter = w - rSize - 14;
-        const ryCenter = 152;
+        const ryCenter = Math.max(220, h - 198);
 
         ctx.save();
         ctx.fillStyle = 'rgba(9, 15, 28, 0.82)';
@@ -879,9 +879,18 @@ export function ARWalkNavigator({
       }
     }
 
-    // Pokeguide-style MTR Exit & Concourse efficiency hint when heading to/from MTR
+    // Pokeguide-style MTR Exit & Concourse efficiency hint when heading to/from MTR or HK landmark
     let mtrTip: string | null = null;
-    if (target.mode === 'MTR') {
+    if (placeHint?.nearestMtrNameTc) {
+      const mtrName = lang === 'en' ? placeHint.nearestMtrNameEn : placeHint.nearestMtrNameTc;
+      mtrTip = barrierFree
+        ? lang === 'en'
+          ? `Nearest MTR: ${mtrName} (${placeHint.nearestMtrDistMeters}m) · Step-Free mode active (follow ♿ Lift & ramp crossings).`
+          : `最近港鐵站：${mtrName}站（約 ${placeHint.nearestMtrDistMeters}m）· 已開啟 ♿ 無障礙步速估算，請留意升降機及斜道過路處。`
+        : lang === 'en'
+          ? `Nearest MTR: ${mtrName} (${placeHint.nearestMtrDistMeters}m) — follow the glowing AR sidewalk arrows straight to the entrance.`
+          : `最近港鐵站：${mtrName}站（約 ${placeHint.nearestMtrDistMeters}m）· 請跟隨畫面地面發光箭咀直達目的地門口。`;
+    } else if (target.mode === 'MTR') {
       const approachDir = cardinalLabel((brg + 180) % 360, lang);
       mtrTip = barrierFree
         ? lang === 'en'
@@ -890,12 +899,6 @@ export function ARWalkNavigator({
         : lang === 'en'
           ? `Pokeguide MTR Tip: Enter via the nearest ${approachDir}-side station exit & board mid-platform escalators for fastest transfer.`
           : `港鐵進站捷徑提示：建議使用朝${approachDir}方向的最近地面出入口進站，落月台後可選近扶手電梯車卡方便轉乘。`;
-    } else if (placeHint?.nearestMtrNameTc) {
-      const mtrName = lang === 'en' ? placeHint.nearestMtrNameEn : placeHint.nearestMtrNameTc;
-      mtrTip =
-        lang === 'en'
-          ? `Nearest MTR: ${mtrName} (${placeHint.nearestMtrDistMeters}m) — follow the glowing AR sidewalk arrows to entrance.`
-          : `最近港鐵站：${mtrName}站（約 ${placeHint.nearestMtrDistMeters}m）· 請跟隨畫面地面發光箭咀直達目的地門口。`;
     }
 
     return { dist, mins, brg, dirTxt, catchText, catchTone, mtrTip };
@@ -970,12 +973,16 @@ export function ARWalkNavigator({
             </div>
 
             <div className="mt-1.5 flex items-center gap-2">
-              <VehicleSideIcon
-                mode={target.mode}
-                accentColor={MODE_META[target.mode]?.hex}
-                width={22}
-                height={13}
-              />
+              {placeHint ? (
+                <Building2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              ) : (
+                <VehicleSideIcon
+                  mode={target.mode}
+                  accentColor={MODE_META[target.mode]?.hex}
+                  width={22}
+                  height={13}
+                />
+              )}
               <div className="text-sm font-black text-white truncate">{targetName}</div>
             </div>
 
