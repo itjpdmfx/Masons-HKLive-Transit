@@ -27,12 +27,13 @@ import {
   formatDistance,
   haversineMeters,
   relativeAngleDeg,
-  smoothAngleDeg,
 } from '../utils/geo';
+import { createFusedOrientationTracker, getScreenOrientationDeg } from '../utils/orientation3d';
 import { VehicleSideIcon } from './VehicleSideIcon';
 
 interface DeviceOrientationEventWithWebkit extends DeviceOrientationEvent {
   webkitCompassHeading?: number;
+  webkitCompassAccuracy?: number;
 }
 
 interface DeviceOrientationStatic {
@@ -185,6 +186,8 @@ export function ARWalkNavigator({
   const [cameraHint, setCameraHint] = useState<string | null>(null);
   const [needsIosCompassPerm, setNeedsIosCompassPerm] = useState(false);
   const [compassActive, setCompassActive] = useState(false);
+  const [northCalibrated, setNorthCalibrated] = useState(false);
+  const [isVerticalPoseUI, setIsVerticalPoseUI] = useState(true);
   const [barrierFree, setBarrierFree] = useState(false);
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [hasManualCalibration, setHasManualCalibration] = useState(false);
@@ -192,9 +195,14 @@ export function ARWalkNavigator({
   // High-frequency sensor & drag calibration refs (60fps canvas without React re-render overhead!)
   const headingDegRef = useRef<number>(0);
   const hasLiveSensorRef = useRef(false);
-  const tiltDegRef = useRef<number>(-10); // camera pitch relative to horizon (-10° slightly looking at street)
+  // Clamped ergonomic AR ground tilt (-28° bird's-eye .. -13.5° upright vertical street view)
+  // so holding iPhone vertically (90°) NEVER pushes the yellow dotted ground line off the bottom of the screen!
+  const tiltDegRef = useRef<number>(-15);
   const yawOffsetRef = useRef<number>(0);
   const dragStartRef = useRef<{ x: number; y: number; yaw: number; tilt: number } | null>(null);
+  const fusedTrackerRef = useRef(createFusedOrientationTracker());
+  const northCalibratedRef = useRef(false);
+  const verticalPoseRef = useRef(true);
 
   // Keep latest props in refs for the 60fps canvas render loop
   const posRef = useRef(position);
@@ -212,9 +220,20 @@ export function ARWalkNavigator({
   const barrierFreeRef = useRef(barrierFree);
   barrierFreeRef.current = barrierFree;
 
-  // Seed initial camera heading toward the footpath/destination if hardware compass hasn't fired yet
+  // Seed initial camera heading + feed live GPS walking course into 3D IMU fusion (eliminates urban magnetic drift!)
   useEffect(() => {
     if (!open || !target) return;
+    if (position) {
+      fusedTrackerRef.current.updateFromGpsFix(
+        position.lat,
+        position.lng,
+        position.accuracyMeters,
+        position.speedMps,
+      );
+      if (position.headingDeg !== null && position.headingDeg !== undefined) {
+        fusedTrackerRef.current.seedHeading(position.headingDeg);
+      }
+    }
     if (hasLiveSensorRef.current) return;
     if (position?.headingDeg !== null && position?.headingDeg !== undefined) {
       headingDegRef.current = position.headingDeg;
@@ -293,40 +312,50 @@ export function ARWalkNavigator({
     };
   }, [open, startCamera]);
 
-  // Attach dedicated 60fps 3D DeviceOrientation listener (isolated inside AR view — zero App re-renders!)
+  // Attach dedicated 60fps Gimbal-Lock-Free 3D IMU + Magnetometer Orientation Fusion
   const attachOrientation = useCallback(() => {
     if (typeof window === 'undefined' || !('DeviceOrientationEvent' in window)) return () => undefined;
 
     const onOrient = (ev: Event) => {
       const e = ev as DeviceOrientationEventWithWebkit;
-      let heading: number | null = null;
-      if (typeof e.webkitCompassHeading === 'number' && Number.isFinite(e.webkitCompassHeading)) {
-        heading = e.webkitCompassHeading;
-      } else if (typeof e.alpha === 'number' && Number.isFinite(e.alpha)) {
-        const screenAngle =
-          window.screen?.orientation?.angle ??
-          ((window as Window & { orientation?: number }).orientation || 0);
-        heading = (360 - e.alpha + screenAngle) % 360;
-      }
+      const fused = fusedTrackerRef.current.updateFromOrientationEvent(
+        {
+          alpha: e.alpha,
+          beta: e.beta,
+          gamma: e.gamma,
+          webkitCompassHeading: e.webkitCompassHeading,
+          webkitCompassAccuracy: e.webkitCompassAccuracy,
+          absolute: e.absolute,
+        },
+        getScreenOrientationDeg(),
+      );
 
-      if (heading !== null && Number.isFinite(heading)) {
-        headingDegRef.current = smoothAngleDeg(
-          hasLiveSensorRef.current ? headingDegRef.current : null,
-          heading,
-          0.22,
-        );
+      if (fused.headingDeg !== null && Number.isFinite(fused.headingDeg)) {
+        headingDegRef.current = fused.headingDeg;
         if (!hasLiveSensorRef.current) {
           hasLiveSensorRef.current = true;
           setCompassActive(true);
           setNeedsIosCompassPerm(false);
         }
+        if (fused.northCalibrated !== northCalibratedRef.current) {
+          northCalibratedRef.current = fused.northCalibrated;
+          setNorthCalibrated(fused.northCalibrated);
+        }
       }
 
-      // Vertical phone pitch: beta = 90° when phone is held vertically upright looking at horizon
-      if (typeof e.beta === 'number' && Number.isFinite(e.beta)) {
-        const rawTilt = Math.max(-28, Math.min(18, e.beta - 90));
-        tiltDegRef.current = tiltDegRef.current * 0.82 + rawTilt * 0.18;
+      if (fused.isVerticalPose !== verticalPoseRef.current) {
+        verticalPoseRef.current = fused.isVerticalPose;
+        setIsVerticalPoseUI(fused.isVerticalPose);
       }
+
+      // Map physical camera elevation (-85° flat .. 0° vertical .. +20° tilted up) into an
+      // ergonomic AR ground projection tilt [-27° .. -13.5°] so holding iPhone 90° vertically
+      // ALWAYS keeps the yellow dotted sidewalk path & chevrons inside the visible street viewport!
+      const mappedGroundTilt = Math.max(
+        -27,
+        Math.min(-13.5, -14.2 + fused.cameraElevationDeg * 0.22),
+      );
+      tiltDegRef.current = tiltDegRef.current * 0.82 + mappedGroundTilt * 0.18;
     };
 
     const hasAbs = 'ondeviceorientationabsolute' in window;
@@ -341,8 +370,14 @@ export function ARWalkNavigator({
 
   useEffect(() => {
     if (!open) return;
+    fusedTrackerRef.current.reset();
+    if (posRef.current?.headingDeg !== null && posRef.current?.headingDeg !== undefined) {
+      fusedTrackerRef.current.seedHeading(posRef.current.headingDeg);
+    }
     hasLiveSensorRef.current = false;
+    northCalibratedRef.current = false;
     setCompassActive(false);
+    setNorthCalibrated(false);
 
     const DO =
       typeof DeviceOrientationEvent !== 'undefined'
@@ -468,7 +503,8 @@ export function ARWalkNavigator({
       const camYawRad = (camYawDeg * Math.PI) / 180;
       const tiltRad = (tiltDegRef.current * Math.PI) / 180;
       const cx = w / 2;
-      const cy = h * 0.48;
+      // Upper-third optical center keeps the 3D ground sidewalk dots squarely visible when holding iPhone 90° vertically!
+      const cy = h * 0.4;
       // 58° horizontal field-of-view smartphone camera lens
       const focal = (w / 2) / Math.tan((29 * Math.PI) / 180);
       const horizonY = cy + Math.tan(tiltRad) * focal;
@@ -841,37 +877,125 @@ export function ARWalkNavigator({
           ctx.restore();
         }
 
-        // 5. Off-Screen Left / Right AR Turn Prompt (when user is facing > 24° away from next footpath waypoint!)
+        // 5. ALWAYS-VISIBLE 3D FLOATING AR DIRECTION ARROW + CURVED YELLOW LEAD-IN DOTS!
+        // Ensures that even when holding the iPhone 90° vertically OR facing away from the footpath,
+        // the user ALWAYS sees a crystal-clear 3D arrow and yellow dotted curve leading onto the sidewalk!
         if (Math.abs(relTurn) > 24) {
-          const turnRight = relTurn > 0;
-          const degAbs = Math.round(Math.abs(relTurn));
-          const badgeTxt =
-            curLang === 'en'
-              ? turnRight
-                ? `Turn Right ${degAbs}° ▶`
-                : `◀ Turn Left ${degAbs}°`
-              : turnRight
-                ? `請向右轉 ${degAbs}° ▶`
-                : `◀ 請向左轉 ${degAbs}°`;
+          const turnDir = relTurn > 0 ? 1 : -1;
+          const startX = cx;
+          const startY = Math.min(h - 215, h * 0.68);
+          const endX = turnDir > 0 ? w - 34 : 34;
+          const endY = Math.min(h - 285, h * 0.54);
+          const ctrlX = cx + turnDir * (w * 0.22);
+          const ctrlY = startY - 12;
+          const arcPulse = Math.floor((now / 110) % 7);
+
+          // Curved golden-yellow ground lead-in dots sweeping toward the off-screen pedestrian walkway
+          for (let k = 0; k < 7; k++) {
+            const t = k / 6;
+            const omt = 1 - t;
+            const ax = omt * omt * startX + 2 * omt * t * ctrlX + t * t * endX;
+            const ay = omt * omt * startY + 2 * omt * t * ctrlY + t * t * endY;
+            const isHi = k === arcPulse || k === (arcPulse + 1) % 7;
+            const rx = (1 - t * 0.35) * (isHi ? 9.5 : 7.5);
+            const ry = rx * 0.56;
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.ellipse(ax, ay, rx + 1.6, ry + 1.1, 0, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+            ctx.fill();
+
+            ctx.beginPath();
+            ctx.ellipse(ax, ay, rx, ry, 0, 0, Math.PI * 2);
+            ctx.fillStyle = isHi ? '#fef08a' : '#facc15';
+            ctx.shadowColor = '#f59e0b';
+            ctx.shadowBlur = 12;
+            ctx.fill();
+            ctx.restore();
+          }
+        }
+
+        // Stereoscopic 3D Perspective Floating Guide Arrow (anchored in the lower-center street view)
+        {
+          const arrowCx = cx;
+          const arrowCy = Math.min(h - 208, h * 0.67) + Math.sin(now / 280) * 3;
+          const relRad = (relTurn * Math.PI) / 180;
 
           ctx.save();
-          ctx.font = '900 13px Inter, "PingFang HK", "Noto Sans TC", sans-serif';
-          const tw = ctx.measureText(badgeTxt).width + 26;
-          const bx = turnRight ? w - tw - 12 : 12;
-          const by = cy - 18;
-          const bob = Math.sin(now / 180) * 4 * (turnRight ? 1 : -1);
-
-          ctx.fillStyle = 'rgba(245, 158, 11, 0.94)';
-          ctx.shadowColor = 'rgba(0,0,0,0.5)';
-          ctx.shadowBlur = 14;
+          ctx.translate(arrowCx, arrowCy);
+          // Ground shadow ellipse beneath floating 3D arrow
+          ctx.fillStyle = 'rgba(2, 6, 23, 0.45)';
           ctx.beginPath();
-          ctx.roundRect(bx + bob, by, tw, 36, 18);
+          ctx.ellipse(0, 22, 26, 9, 0, 0, Math.PI * 2);
           ctx.fill();
 
-          ctx.shadowBlur = 0;
-          ctx.fillStyle = '#0f172a';
-          ctx.fillText(badgeTxt, bx + bob + 13, by + 23);
+          // Perspective-foreshortened 3D rotating compass plane
+          ctx.scale(1, 0.62);
+          ctx.rotate(relRad);
+
+          // 3D extruded lower bevel of arrow
+          ctx.save();
+          ctx.translate(0, 6);
+          ctx.beginPath();
+          ctx.moveTo(0, -34);
+          ctx.lineTo(24, 20);
+          ctx.lineTo(0, 8);
+          ctx.lineTo(-24, 20);
+          ctx.closePath();
+          ctx.fillStyle = isAligned ? '#047857' : '#b45309';
+          ctx.fill();
           ctx.restore();
+
+          // Crisp glowing top face of 3D arrow
+          ctx.beginPath();
+          ctx.moveTo(0, -34);
+          ctx.lineTo(24, 20);
+          ctx.lineTo(0, 8);
+          ctx.lineTo(-24, 20);
+          ctx.closePath();
+          ctx.fillStyle = isAligned ? '#34d399' : '#facc15';
+          ctx.shadowColor = isAligned ? '#10b981' : '#f59e0b';
+          ctx.shadowBlur = 16;
+          ctx.fill();
+          ctx.lineWidth = 2.6;
+          ctx.strokeStyle = '#ffffff';
+          ctx.stroke();
+          ctx.restore();
+
+          // Compact direction action pill directly under the 3D floating arrow when off-axis
+          if (Math.abs(relTurn) > 22) {
+            const turnRight = relTurn > 0;
+            const degAbs = Math.round(Math.abs(relTurn));
+            const badgeTxt =
+              curLang === 'en'
+                ? turnRight
+                  ? `Turn Right ${degAbs}° ▶`
+                  : `◀ Turn Left ${degAbs}°`
+                : degAbs >= 135
+                  ? `請轉身 ${degAbs}° 對準黃色路線 ↻`
+                  : turnRight
+                    ? `請向右轉 ${degAbs}° 對準路線 ▶`
+                    : `◀ 請向左轉 ${degAbs}° 對準路線`;
+
+            ctx.save();
+            ctx.font = '900 12px Inter, "PingFang HK", "Noto Sans TC", sans-serif';
+            const tw = ctx.measureText(badgeTxt).width + 22;
+            const bx = Math.max(10, Math.min(w - tw - 10, arrowCx - tw / 2));
+            const by = arrowCy + 28;
+
+            ctx.fillStyle = 'rgba(250, 204, 21, 0.96)';
+            ctx.shadowColor = 'rgba(0,0,0,0.55)';
+            ctx.shadowBlur = 12;
+            ctx.beginPath();
+            ctx.roundRect(bx, by, tw, 28, 14);
+            ctx.fill();
+
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = '#0f172a';
+            ctx.fillText(badgeTxt, bx + 11, by + 18.5);
+            ctx.restore();
+          }
         }
 
         // 6. Mini Top-Down AR Radar Compass (bottom-right above control sheet — never overlapped by top banners!)
@@ -967,7 +1091,7 @@ export function ARWalkNavigator({
     const dy = clientY - dragStartRef.current.y;
     yawOffsetRef.current = dragStartRef.current.yaw - dx * 0.35;
     if (!hasLiveSensorRef.current) {
-      tiltDegRef.current = Math.max(-28, Math.min(16, dragStartRef.current.tilt + dy * 0.12));
+      tiltDegRef.current = Math.max(-28, Math.min(-12.5, dragStartRef.current.tilt + dy * 0.12));
     }
     if (Math.abs(yawOffsetRef.current) >= 3 && !hasManualCalibration) {
       setHasManualCalibration(true);
@@ -1138,13 +1262,25 @@ export function ARWalkNavigator({
                 <span>{lang === 'en' ? 'AR LIVE GUIDE' : 'AR 實景步行導航'}</span>
               </span>
 
-              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-sky-300">
+              <span
+                className={`inline-flex items-center gap-1 text-[10px] font-bold ${
+                  compassActive && northCalibrated ? 'text-emerald-300' : 'text-sky-300'
+                }`}
+              >
                 <Compass className="w-3 h-3" />
                 <span>
                   {compassActive
-                    ? lang === 'en'
-                      ? '3D Gyro Live'
-                      : '3D 陀螺儀同步中'
+                    ? northCalibrated
+                      ? lang === 'en'
+                        ? isVerticalPoseUI
+                          ? '3D Vertical Gyro Locked'
+                          : '3D Compass Calibrated'
+                        : isVerticalPoseUI
+                          ? '3D 垂直防飄移已鎖定'
+                          : '3D 指南針已精準校北'
+                      : lang === 'en'
+                        ? 'Tilt flat 1s to lock North'
+                        : '稍微放平 1 秒可自動鎖北'
                     : lang === 'en'
                       ? 'Swipe to align'
                       : '可左右滑動對齊街道'}

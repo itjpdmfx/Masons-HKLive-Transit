@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { HeadingSourceType, LiveUserPosition, LocationSourceType } from '../../shared/types';
 import { api } from '../services/api';
 import { bearingDeg, haversineMeters, smoothAngleDeg } from '../utils/geo';
+import { createFusedOrientationTracker, getScreenOrientationDeg } from '../utils/orientation3d';
 
 interface DeviceOrientationEventWithWebkit extends DeviceOrientationEvent {
   webkitCompassHeading?: number;
@@ -45,6 +46,7 @@ export function useLiveLocation() {
   const lastCommittedHeadingRef = useRef<number | null>(null);
   const lastHeadingEmitTsRef = useRef(0);
   const lastPosEmitTsRef = useRef(0);
+  const orientationTrackerRef = useRef(createFusedOrientationTracker());
 
   const applyHeadingUpdate = useCallback((rawDeg: number, source: HeadingSourceType, sessionId: number) => {
     if (sessionId !== trackingSessionRef.current) return;
@@ -96,24 +98,25 @@ export function useLiveLocation() {
     const handleOrientation = (ev: Event) => {
       if (sessionId !== trackingSessionRef.current) return;
       const e = ev as DeviceOrientationEventWithWebkit;
-      let heading: number | null = null;
+      const fused = orientationTrackerRef.current.updateFromOrientationEvent(
+        {
+          alpha: e.alpha,
+          beta: e.beta,
+          gamma: e.gamma,
+          webkitCompassHeading: e.webkitCompassHeading,
+          webkitCompassAccuracy: e.webkitCompassAccuracy,
+          absolute: e.absolute,
+        },
+        getScreenOrientationDeg(),
+      );
 
-      // 1. iOS Safari true magnetic compass heading
-      if (typeof e.webkitCompassHeading === 'number' && Number.isFinite(e.webkitCompassHeading)) {
-        heading = e.webkitCompassHeading;
-      } else if (typeof e.alpha === 'number' && Number.isFinite(e.alpha)) {
-        // 2. Android Chrome / standard absolute orientation
-        const screenAngle = getScreenOrientationAngle();
-        heading = (360 - e.alpha + screenAngle) % 360;
-      }
-
-      if (heading !== null && Number.isFinite(heading)) {
+      if (fused.headingDeg !== null && Number.isFinite(fused.headingDeg)) {
         receivedEvent = true;
         if (!compassActiveRef.current) {
           compassActiveRef.current = true;
           setCompassState('active');
         }
-        applyHeadingUpdate(heading, 'compass', sessionId);
+        applyHeadingUpdate(fused.headingDeg, 'compass', sessionId);
       }
     };
 
@@ -181,6 +184,7 @@ export function useLiveLocation() {
     headingRef.current = null;
     lastCommittedHeadingRef.current = null;
     headingSourceRef.current = 'none';
+    orientationTrackerRef.current.reset();
     setIsTracking(false);
     setIsLocating(false);
     setCompassState('idle');
@@ -219,6 +223,9 @@ export function useLiveLocation() {
           if (firedFirst && movedFromLast < 2.5 && now - lastPosEmitTsRef.current < 1200) {
             return;
           }
+
+          // Feed live GPS fix into 3D orientation fusion to auto-correct urban magnetic bias while walking
+          orientationTrackerRef.current.updateFromGpsFix(lat, lng, acc, speed);
 
           // Compute motion heading from GPS coords.heading OR position delta if hardware compass isn't active
           if (!compassActiveRef.current) {
