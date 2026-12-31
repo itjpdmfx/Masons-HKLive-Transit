@@ -121,7 +121,7 @@ export default function App() {
   const [mtrNetwork, setMtrNetwork] = useState<MtrNetworkOverlay | null>(null);
   const [showMtrNetwork, setShowMtrNetwork] = useState(true);
   const [traffic, setTraffic] = useState<TrafficSummaryResponse | null>(null);
-  const [showTrafficLayer, setShowTrafficLayer] = useState(true);
+  const [showTrafficLayer, setShowTrafficLayer] = useState(false);
   const [isLoadingTraffic, setIsLoadingTraffic] = useState(false);
   const [speedCameras, setSpeedCameras] = useState<SpeedCamera[]>([]);
   const [showCameraLayer, setShowCameraLayer] = useState(false);
@@ -176,9 +176,9 @@ export default function App() {
     void api.getMtrNetwork().then(setMtrNetwork).catch(() => undefined);
 
     // Priority 2 (deferred 950ms): Let 3D vector tiles & CJK fonts take 100% of mobile cellular
-    // bandwidth during initial 3D map boot before loading 765 road detectors, health & alerts!
+    // bandwidth during initial 3D map boot before loading health & alerts!
+    // (Live road speed detectors load on-demand when user enables「實時車速」or opens「實時路況」.)
     const bgTimer = window.setTimeout(() => {
-      void api.getLiveTraffic().then(setTraffic).catch(() => undefined);
       void api
         .getHealth()
         .then((h) => {
