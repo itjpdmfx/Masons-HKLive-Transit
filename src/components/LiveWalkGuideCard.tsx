@@ -32,6 +32,7 @@ interface LiveWalkGuideCardProps {
   lang: Language;
   isDesktop: boolean;
   sidebarOffsetLeft?: number;
+  uiMode?: 'classic' | 'touch';
   position: LiveUserPosition | null;
   isTracking: boolean;
   isLocating: boolean;
@@ -56,6 +57,7 @@ export function LiveWalkGuideCard({
   lang,
   isDesktop,
   sidebarOffsetLeft = 442,
+  uiMode = 'classic',
   position,
   isTracking,
   isLocating,
@@ -165,15 +167,22 @@ export function LiveWalkGuideCard({
     <div
       style={
         !isDesktop
-          ? { top: 'var(--mobile-hud-top)', transform: 'translateZ(0)' }
+          ? {
+              top: uiMode === 'touch' ? 'calc(var(--mobile-subbar-top) + 136px)' : 'var(--mobile-hud-top)',
+              transform: 'translateZ(0)',
+            }
           : {
               left: `${Math.max(16, sidebarOffsetLeft)}px`,
-              maxWidth: `min(390px, calc(100vw - ${Math.max(16, sidebarOffsetLeft) + 24}px))`,
+              maxWidth: `min(390px, calc(100vw - ${Math.max(16, sidebarOffsetLeft) + (uiMode === 'touch' ? 84 : 24)}px))`,
               transform: 'translateZ(0)',
             }
       }
       className={`fixed z-[890] pointer-events-auto transition-all duration-300 ${
-        isDesktop ? 'bottom-5 w-[390px]' : 'left-3 right-3'
+        isDesktop
+          ? 'bottom-5 w-[390px]'
+          : uiMode === 'touch'
+            ? 'left-3 right-[68px]'
+            : 'left-3 right-3'
       }`}
     >
       <div className="rounded-2xl bg-slate-900/95 text-white backdrop-blur-xl shadow-2xl border border-sky-400/30 overflow-hidden">

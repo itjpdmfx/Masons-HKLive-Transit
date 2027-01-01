@@ -150,6 +150,7 @@ interface TransitMap3DProps {
   focusPoint: { lat: number; lng: number; zoom?: number; ts: number } | null;
   isDesktop: boolean;
   sidebarOffsetLeft?: number;
+  uiMode?: 'classic' | 'touch';
   onSelectStop: (stop: UnifiedStop) => void;
   onSelectMtrStation: (stationCode: string, lineCode: string) => void;
   onNavigateMtrExit?: (exit: MtrExitItem, openAr: boolean) => void;
@@ -283,6 +284,7 @@ export function TransitMap3D({
   focusPoint,
   isDesktop,
   sidebarOffsetLeft = 450,
+  uiMode = 'classic',
   onSelectStop,
   onSelectMtrStation,
   onNavigateMtrExit,
@@ -2255,10 +2257,16 @@ export function TransitMap3D({
         </div>
       )}
 
-      {/* MOBILE 1-HANDED ZOOM +/- BUTTONS (40px Apple HIG touch targets, respects iPhone Dynamic Island & Notch!) */}
+      {/* MOBILE 1-HANDED ZOOM +/- BUTTONS (40px Apple HIG touch targets; shifts neatly below left 3D pill in Touch UI mode!) */}
       {!isDesktop && (
         <div
-          style={{ top: 'var(--mobile-subbar-top)', left: 'max(12px, env(safe-area-inset-left, 0px))' }}
+          style={{
+            top:
+              uiMode === 'touch'
+                ? 'calc(var(--mobile-subbar-top) + 48px)'
+                : 'var(--mobile-subbar-top)',
+            left: 'max(12px, env(safe-area-inset-left, 0px))',
+          }}
           className="fixed z-[855] flex flex-col rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg border border-slate-200/80 dark:border-slate-700 overflow-hidden"
         >
           <button
@@ -2284,13 +2292,17 @@ export function TransitMap3D({
       <div
         style={
           !isDesktop
-            ? { top: 'var(--mobile-subbar-top)', right: 'max(12px, env(safe-area-inset-right, 0px))' }
+            ? uiMode === 'touch'
+              ? { top: 'var(--mobile-subbar-top)', left: 'max(12px, env(safe-area-inset-left, 0px))' }
+              : { top: 'var(--mobile-subbar-top)', right: 'max(12px, env(safe-area-inset-right, 0px))' }
             : undefined
         }
         className={`fixed z-[855] flex items-center gap-1.5 flex-wrap pointer-events-none ${
           isDesktop
             ? 'top-[62px] right-4 justify-end max-w-[540px]'
-            : 'flex-col items-end'
+            : uiMode === 'touch'
+              ? 'flex-col items-start'
+              : 'flex-col items-end'
         }`}
       >
         <div className="pointer-events-auto flex items-center gap-1 px-1.5 md:px-2 py-1 md:py-1.5 rounded-xl bg-slate-900/92 text-white backdrop-blur-xl shadow-xl border border-sky-400/35">

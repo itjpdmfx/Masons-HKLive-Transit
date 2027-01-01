@@ -45,6 +45,7 @@ interface TransitMapProps {
   focusPoint: { lat: number; lng: number; zoom?: number; ts: number } | null;
   isDesktop: boolean;
   sidebarOffsetLeft?: number;
+  uiMode?: 'classic' | 'touch';
   onSelectStop: (stop: UnifiedStop) => void;
   onSelectMtrStation: (stationCode: string, lineCode: string) => void;
   onNavigateMtrExit?: (exit: MtrExitItem, openAr: boolean) => void;
@@ -138,6 +139,7 @@ export function TransitMap({
   focusPoint,
   isDesktop,
   sidebarOffsetLeft = 450,
+  uiMode = 'classic',
   onSelectStop,
   onSelectMtrStation,
   onNavigateMtrExit,
@@ -1119,7 +1121,13 @@ export function TransitMap({
       />
       {!isDesktop && (
         <div
-          style={{ top: 'var(--mobile-subbar-top)', left: 'max(12px, env(safe-area-inset-left, 0px))' }}
+          style={{
+            top:
+              uiMode === 'touch'
+                ? 'calc(var(--mobile-subbar-top) + 4px)'
+                : 'var(--mobile-subbar-top)',
+            left: 'max(12px, env(safe-area-inset-left, 0px))',
+          }}
           className="fixed z-[855] flex flex-col rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg border border-slate-200/80 dark:border-slate-700 overflow-hidden"
         >
           <button
