@@ -13,9 +13,10 @@ import type {
   UnifiedStop,
   WalkRouteResponse,
 } from '../../shared/types';
+import { resolveApiUrl } from '../utils/platform';
 
 async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(url, signal ? { signal } : undefined);
+  const res = await fetch(resolveApiUrl(url), signal ? { signal } : undefined);
   if (!res.ok) {
     const text = await res.text().catch(() => res.statusText);
     throw new Error(text || `HTTP ${res.status}`);
@@ -217,7 +218,7 @@ export const api = {
   getAlerts: () => getJson<{ rules: ArrivalAlertRule[] }>('/api/alerts'),
 
   createAlert: async (payload: Omit<ArrivalAlertRule, 'id' | 'createdAt'>) => {
-    const res = await fetch('/api/alerts', {
+    const res = await fetch(resolveApiUrl('/api/alerts'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -227,7 +228,7 @@ export const api = {
   },
 
   toggleAlert: async (id: string, enabled: boolean) => {
-    const res = await fetch(`/api/alerts/${encodeURIComponent(id)}`, {
+    const res = await fetch(resolveApiUrl(`/api/alerts/${encodeURIComponent(id)}`), {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ enabled }),
@@ -237,13 +238,13 @@ export const api = {
   },
 
   deleteAlert: async (id: string) => {
-    const res = await fetch(`/api/alerts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const res = await fetch(resolveApiUrl(`/api/alerts/${encodeURIComponent(id)}`), { method: 'DELETE' });
     if (!res.ok) throw new Error(await res.text());
     return (await res.json()) as { ok: boolean };
   },
 
   sendTestPush: async (payload: { token?: string; title?: string; body?: string }) => {
-    const res = await fetch('/api/notifications/test-push', {
+    const res = await fetch(resolveApiUrl('/api/notifications/test-push'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

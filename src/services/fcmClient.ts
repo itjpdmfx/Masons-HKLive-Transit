@@ -1,5 +1,6 @@
 import type { FirebaseApp } from 'firebase/app';
 import type { FirebaseClientConfig } from '../../shared/types';
+import { isNativeApp, resolveApiUrl } from '../utils/platform';
 
 const CONFIG_STORAGE_KEY = 'hk_transit_fcm_config_v1';
 const TOKEN_STORAGE_KEY = 'hk_transit_fcm_token_v1';
@@ -60,7 +61,7 @@ export function isIosSafariWithoutPwaInstall(): boolean {
 }
 
 export async function registerPwaServiceWorker(): Promise<ServiceWorkerRegistration | null> {
-  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return null;
+  if (typeof window === 'undefined' || isNativeApp() || !('serviceWorker' in navigator)) return null;
   if (swRegistration) return swRegistration;
   try {
     swRegistration = await navigator.serviceWorker.register('/firebase-messaging-sw.js', {
@@ -173,7 +174,7 @@ export async function initFcmAndGetToken(
     localStorage.setItem(TOKEN_STORAGE_KEY, token);
 
     // Register token with backend
-    await fetch('/api/notifications/register', {
+    await fetch(resolveApiUrl('/api/notifications/register'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token }),

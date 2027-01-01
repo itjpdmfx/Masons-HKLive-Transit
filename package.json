@@ -8,9 +8,15 @@
     "dev:api": "tsx watch server/index.ts",
     "dev:web": "vite",
     "build": "node --input-type=commonjs -e \"require('fs').copyFileSync('node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs','public/maplibre-gl-worker.js')\" && tsc --noEmit && vite build",
+    "android:sync": "npm run build && npx cap sync android",
     "start": "tsx server/index.ts"
   },
   "dependencies": {
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/app": "^9.0.3",
+    "@capacitor/core": "^9.2.1",
+    "@capacitor/haptics": "^9.0.0",
+    "@capacitor/status-bar": "^9.0.4",
     "compression": "^1.8.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
@@ -25,6 +31,7 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@capacitor/cli": "^9.2.1",
     "@tailwindcss/vite": "^4.0.9",
     "@types/compression": "^1.7.5",
     "@types/cors": "^2.8.17",

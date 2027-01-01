@@ -42,6 +42,7 @@ import type {
 import { api, getCachedMtrNetwork, type MtrNetworkOverlay } from './services/api';
 import { useLiveLocation } from './hooks/useLiveLocation';
 import { haversineMeters } from './utils/geo';
+import { isNativeApp, resolveApiUrl, syncNativeStatusBar, triggerNativeHaptic } from './utils/platform';
 import {
   getSavedFcmToken,
   initFcmAndGetToken,
@@ -92,9 +93,12 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sheetSnap, setSheetSnap] = useState<SheetSnap>('half');
 
-  // Dual UI Mode: 'classic' (Original Dashboard UI) vs 'touch' (Dedicated Mobile Phone & iPad Touch UI)
+  const nativeApp = isNativeApp();
+
+  // Dual UI Mode: Native Android APK locks into dedicated Mobile Touch UI; Web lets users toggle Classic <-> Mobile/iPad Touch UI
   const [uiMode, setUiMode] = useState<UiLayoutMode>(() => {
     if (typeof window === 'undefined') return 'classic';
+    if (isNativeApp()) return 'touch';
     try {
       const saved = window.localStorage.getItem('hk_transit_ui_mode');
       if (saved === 'classic' || saved === 'touch') return saved;
@@ -210,9 +214,10 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 4500);
   }, []);
 
-  // Track dark mode class on <html>
+  // Track dark mode class on <html> and sync native Android 14+ edge-to-edge Status Bar style
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
+    void syncNativeStatusBar(darkMode);
   }, [darkMode]);
 
   // Responsive viewport detection (Mobile < 768px, iPad 768-1279px, Desktop >= 1280px)
@@ -831,7 +836,7 @@ export default function App() {
   // Only open persistent SSE stream when user actually has active arrival alerts (saves mobile HTTP slots & battery!)
   useEffect(() => {
     if (activeAlertsCount === 0) return;
-    const es = new EventSource('/api/alerts/stream');
+    const es = new EventSource(resolveApiUrl('/api/alerts/stream'));
     es.addEventListener('arrival-alert', (ev) => {
       try {
         const data = JSON.parse((ev as MessageEvent).data) as {
@@ -882,12 +887,67 @@ export default function App() {
   );
 
   const handleReturnTouchHome = useCallback(() => {
+    void triggerNativeHaptic('light');
     setTouchBrowseActive(false);
     setQuery('');
     setModeFilter('ALL');
     setNearbyStops(null);
     handleClearSelection();
   }, [handleClearSelection]);
+
+  // Android 14+ Hardware & Predictive Back Gesture handler (navigates step-by-step instead of exiting immediately!)
+  const backStateRef = useRef({
+    arOpen,
+    notifOpen,
+    trafficOpen,
+    sheetSnap,
+    hasActiveContent: false,
+  });
+  backStateRef.current = {
+    arOpen,
+    notifOpen,
+    trafficOpen,
+    sheetSnap,
+    hasActiveContent: Boolean(
+      routeDetail || selectedStop || nearbyStops || query.trim() || touchBrowseActive || modeFilter !== 'ALL',
+    ),
+  };
+
+  useEffect(() => {
+    if (!nativeApp) return;
+    let removeListener: (() => Promise<void>) | null = null;
+    let disposed = false;
+
+    void import('@capacitor/app')
+      .then(async ({ App: CapApp }) => {
+        if (disposed) return;
+        const handle = await CapApp.addListener('backButton', () => {
+          const st = backStateRef.current;
+          void triggerNativeHaptic('light');
+          if (st.arOpen) {
+            setArOpen(false);
+          } else if (st.notifOpen) {
+            setNotifOpen(false);
+          } else if (st.trafficOpen) {
+            setTrafficOpen(false);
+          } else if (st.sheetSnap === 'full') {
+            setSheetSnap('half');
+          } else if (st.hasActiveContent) {
+            handleReturnTouchHome();
+            setSheetSnap('half');
+          } else {
+            void CapApp.minimizeApp();
+          }
+        });
+        removeListener = () => handle.remove();
+      })
+      .catch(() => undefined);
+
+    return () => {
+      disposed = true;
+      if (removeListener) void removeListener();
+    };
+  }, [nativeApp, handleReturnTouchHome]);
 
   const showTouchHomeHub =
     uiMode === 'touch' &&
@@ -1205,19 +1265,23 @@ export default function App() {
               <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
                 <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900/92 text-white backdrop-blur-md shadow-lg border border-emerald-400/35">
                   <img src="/icons/icon.svg" alt="HK" className="w-4 h-4 rounded" />
-                  <span className="text-[11.5px] font-black tracking-tight">HK</span>
+                  <span className="text-[11.5px] font-black tracking-tight">
+                    {nativeApp ? 'HK Transit' : 'HK'}
+                  </span>
                 </div>
-                <UiModeToggle
-                  uiMode={uiMode}
-                  onChangeMode={handleChangeUiMode}
-                  lang={lang}
-                  compact
-                />
+                {!nativeApp && (
+                  <UiModeToggle
+                    uiMode={uiMode}
+                    onChangeMode={handleChangeUiMode}
+                    lang={lang}
+                    compact
+                  />
+                )}
               </div>
             )}
 
             <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
-              {isDesktop && (
+              {isDesktop && !nativeApp && (
                 <UiModeToggle
                   uiMode={uiMode}
                   onChangeMode={handleChangeUiMode}
@@ -1937,7 +2001,7 @@ export default function App() {
             alerts={alerts}
             onToggleAlert={handleToggleAlert}
             onDeleteAlert={handleDeleteAlert}
-            canInstallPwa={Boolean(deferredPrompt)}
+            canInstallPwa={!nativeApp && Boolean(deferredPrompt)}
             onInstallPwa={handleInstallPwa}
           />
         </Suspense>
