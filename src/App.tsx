@@ -1750,8 +1750,13 @@ export default function App() {
               onClick={() => {
                 setNotifOpen(false);
                 setTrafficOpen(false);
-                if (uiMode === 'touch' && !showTouchHomeHub && sheetSnap !== 'peek') {
-                  handleReturnTouchHome();
+                if (uiMode === 'touch') {
+                  if (!showTouchHomeHub) {
+                    handleReturnTouchHome();
+                    setSheetSnap('half');
+                  } else {
+                    setSheetSnap((s) => (s === 'peek' ? 'half' : 'full'));
+                  }
                 } else {
                   setSheetSnap((s) => (s === 'peek' ? 'half' : 'full'));
                 }

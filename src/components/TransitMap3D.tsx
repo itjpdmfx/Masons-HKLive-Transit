@@ -2257,17 +2257,19 @@ export function TransitMap3D({
         </div>
       )}
 
-      {/* MOBILE 1-HANDED ZOOM +/- BUTTONS (40px Apple HIG touch targets; shifts neatly below left 3D pill in Touch UI mode!) */}
+      {/* MOBILE 1-HANDED ZOOM +/- BUTTONS (40px Apple HIG touch targets; clears left 3D pill & active 3D 巡航 button in Touch UI!) */}
       {!isDesktop && (
         <div
           style={{
             top:
               uiMode === 'touch'
-                ? 'calc(var(--mobile-subbar-top) + 48px)'
+                ? routeDetail
+                  ? 'calc(var(--mobile-subbar-top) + 92px)'
+                  : 'calc(var(--mobile-subbar-top) + 48px)'
                 : 'var(--mobile-subbar-top)',
             left: 'max(12px, env(safe-area-inset-left, 0px))',
           }}
-          className="fixed z-[855] flex flex-col rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg border border-slate-200/80 dark:border-slate-700 overflow-hidden"
+          className="fixed z-[855] flex flex-col rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg border border-slate-200/80 dark:border-slate-700 overflow-hidden transition-[top] duration-200"
         >
           <button
             type="button"
