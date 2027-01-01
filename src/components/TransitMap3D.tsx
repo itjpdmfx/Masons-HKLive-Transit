@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import { Box, Compass, Loader2, Minus, Pause, Play, Plus, RotateCw, Layers } from 'lucide-react';
 
@@ -261,7 +261,7 @@ function buildTrailShieldTextExpr(lang: Language): maplibregl.ExpressionSpecific
   ];
 }
 
-export function TransitMap3D({
+function TransitMap3DInner({
   darkMode,
   lang,
   routeDetail,
@@ -2386,3 +2386,5 @@ export function TransitMap3D({
     </div>
   );
 }
+
+export const TransitMap3D = memo(TransitMap3DInner);

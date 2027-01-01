@@ -1,7 +1,20 @@
 /* Unified PWA + Firebase Cloud Messaging (FCM) Service Worker */
-const CACHE_NAME = 'hk-live-transit-v10';
+const CACHE_NAME = 'hk-live-transit-v11';
 const MAP_ASSET_CACHE = 'hk-map-assets-v1';
+const MAP_TILE_CACHE = 'hk-map-tiles-v1';
+const MAX_MAP_TILES = 140;
 const APP_SHELL = ['/', '/manifest.webmanifest', '/icons/icon.svg', '/icons/icon-192.png', '/icons/icon-512.png'];
+
+function trimCache(cacheName, maxItems) {
+  caches.open(cacheName).then((cache) =>
+    cache.keys().then((keys) => {
+      if (keys.length > maxItems) {
+        const excess = keys.slice(0, keys.length - maxItems);
+        return Promise.all(excess.map((k) => cache.delete(k)));
+      }
+    }),
+  );
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -20,7 +33,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((k) => k !== CACHE_NAME && k !== MAP_ASSET_CACHE)
+            .filter((k) => k !== CACHE_NAME && k !== MAP_ASSET_CACHE && k !== MAP_TILE_CACHE)
             .map((k) => caches.delete(k)),
         ),
       )
@@ -33,7 +46,25 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
 
-  // Never cache SSE streams or live API endpoints
+  // Cache static MTR network + 614 exits JSON with stale-while-revalidate for 0ms repeat boots
+  if (url.pathname === '/api/mtr/network') {
+    event.respondWith(
+      caches.open(MAP_ASSET_CACHE).then((cache) =>
+        cache.match(req).then((cached) => {
+          const netFetch = fetch(req)
+            .then((res) => {
+              if (res && res.ok) cache.put(req, res.clone());
+              return res;
+            })
+            .catch(() => cached);
+          return cached || netFetch;
+        }),
+      ),
+    );
+    return;
+  }
+
+  // Never cache SSE streams or live ETA/traffic API endpoints
   if (url.pathname.startsWith('/api/')) {
     return;
   }
@@ -60,6 +91,27 @@ self.addEventListener('fetch', (event) => {
             .then((res) => {
               if (res && res.ok) {
                 cache.put(req, res.clone());
+              }
+              return res;
+            })
+            .catch(() => cached);
+          return cached || netFetch;
+        }),
+      ),
+    );
+    return;
+  }
+
+  // Bounded LRU-style cache (140 tiles) for OpenFreeMap 3D vector tiles so frequent HK areas load in <0.3s!
+  if (url.hostname === 'tiles.openfreemap.org' && url.pathname.endsWith('.pbf')) {
+    event.respondWith(
+      caches.open(MAP_TILE_CACHE).then((cache) =>
+        cache.match(req).then((cached) => {
+          const netFetch = fetch(req)
+            .then((res) => {
+              if (res && res.ok) {
+                cache.put(req, res.clone());
+                trimCache(MAP_TILE_CACHE, MAX_MAP_TILES);
               }
               return res;
             })

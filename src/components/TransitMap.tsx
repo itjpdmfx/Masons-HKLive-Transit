@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import { Minus, Plus } from 'lucide-react';
 import type {
   EtaItem,
@@ -116,7 +117,7 @@ function interpolateOnPolyline(coords: [number, number][], ratio: number): [numb
   return coords[coords.length - 1];
 }
 
-export function TransitMap({
+function TransitMapInner({
   darkMode,
   lang,
   routeDetail,
@@ -1151,3 +1152,5 @@ export function TransitMap({
     </div>
   );
 }
+
+export const TransitMap = memo(TransitMapInner);

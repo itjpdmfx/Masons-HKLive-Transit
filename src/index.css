@@ -1,5 +1,4 @@
 @import "tailwindcss";
-@import "leaflet/dist/leaflet.css";
 @import "maplibre-gl/dist/maplibre-gl.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
@@ -210,4 +209,10 @@ textarea {
 .px-safe {
   padding-left: max(12px, env(safe-area-inset-left, 0px));
   padding-right: max(12px, env(safe-area-inset-right, 0px));
+}
+
+/* Native CSS virtualization for 50-80 stop bus timelines (60fps mobile scroll!) */
+.hk-virtual-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 62px;
 }

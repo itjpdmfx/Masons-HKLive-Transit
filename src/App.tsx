@@ -39,7 +39,7 @@ import type {
   UnifiedStop,
   WalkRouteResponse,
 } from '../shared/types';
-import { api, type MtrNetworkOverlay } from './services/api';
+import { api, getCachedMtrNetwork, type MtrNetworkOverlay } from './services/api';
 import { useLiveLocation } from './hooks/useLiveLocation';
 import { haversineMeters } from './utils/geo';
 import {
@@ -52,13 +52,11 @@ import {
 } from './services/fcmClient';
 import { UI_TEXT, pickLang } from './i18n';
 import { SearchAndRoutePanel } from './components/SearchAndRoutePanel';
-import { NotificationsDrawer } from './components/NotificationsDrawer';
-import { TrafficInsightsDrawer } from './components/TrafficInsightsDrawer';
 import { LiveWalkGuideCard } from './components/LiveWalkGuideCard';
 import { TouchHomeHub, UiModeToggle, type UiLayoutMode } from './components/TouchHomeHub';
 
 // Start fetching the 3D map module in parallel with React boot (eliminates React.lazy serial waterfall!)
-// while keeping 2D Leaflet lazy-loaded only if the user switches to 2D mode.
+// while keeping 2D Leaflet, AR Navigator, and secondary Drawers lazy-loaded only on demand.
 const map3DImport = import('./components/TransitMap3D');
 const TransitMap3D = lazy(() => map3DImport.then((m) => ({ default: m.TransitMap3D })));
 const TransitMap = lazy(() =>
@@ -66,6 +64,12 @@ const TransitMap = lazy(() =>
 );
 const ARWalkNavigator = lazy(() =>
   import('./components/ARWalkNavigator').then((m) => ({ default: m.ARWalkNavigator })),
+);
+const NotificationsDrawer = lazy(() =>
+  import('./components/NotificationsDrawer').then((m) => ({ default: m.NotificationsDrawer })),
+);
+const TrafficInsightsDrawer = lazy(() =>
+  import('./components/TrafficInsightsDrawer').then((m) => ({ default: m.TrafficInsightsDrawer })),
 );
 
 interface BeforeInstallPromptEvent extends Event {
@@ -165,7 +169,7 @@ export default function App() {
   const [destinationStop, setDestinationStop] = useState<UnifiedStop | null>(null);
   const [stopEta, setStopEta] = useState<StopEtaResponse | null>(null);
   const [isLoadingEta, setIsLoadingEta] = useState(false);
-  const [refreshCountdown, setRefreshCountdown] = useState(20);
+  const [etaUpdatedAt, setEtaUpdatedAt] = useState(() => Date.now());
   const [focusPoint, setFocusPoint] = useState<{
     lat: number;
     lng: number;
@@ -173,8 +177,8 @@ export default function App() {
     ts: number;
   } | null>(null);
 
-  // Map Overlays & Road Data
-  const [mtrNetwork, setMtrNetwork] = useState<MtrNetworkOverlay | null>(null);
+  // Map Overlays & Road Data (hydrate MTR network + 614 exits in 0ms from localStorage SWR cache!)
+  const [mtrNetwork, setMtrNetwork] = useState<MtrNetworkOverlay | null>(() => getCachedMtrNetwork());
   const [showMtrNetwork, setShowMtrNetwork] = useState(true);
   const [traffic, setTraffic] = useState<TrafficSummaryResponse | null>(null);
   const [showTrafficLayer, setShowTrafficLayer] = useState(false);
@@ -232,25 +236,16 @@ export default function App() {
     };
     window.addEventListener('beforeinstallprompt', onBeforeInstall);
 
-    // Priority 1 (0ms): Load MTR network immediately (small 24h CDN-cached JSON)
+    // Priority 1 (0ms): Revalidate MTR network + 614 exits in background (already hydrated synchronously from localStorage!)
     void api.getMtrNetwork().then(setMtrNetwork).catch(() => undefined);
 
-    // Priority 2 (deferred 950ms): Let 3D vector tiles & CJK fonts take 100% of mobile cellular
-    // bandwidth during initial 3D map boot before loading health & alerts!
-    // (Live road speed detectors load on-demand when user enables「實時車速」or opens「實時路況」.)
+    // Priority 2 (deferred 1200ms): Only load lightweight alert rules; defer heavy /api/health catalog check until drawer opens!
     const bgTimer = window.setTimeout(() => {
-      void api
-        .getHealth()
-        .then((h) => {
-          setDatasets(h.datasets);
-          setServerFcmConfigured(h.notifications.fcmServerConfigured);
-        })
-        .catch(() => undefined);
       void api
         .getAlerts()
         .then((res) => setAlerts(res.rules))
         .catch(() => undefined);
-    }, 950);
+    }, 1200);
 
     return () => {
       window.clearTimeout(bgTimer);
@@ -258,9 +253,33 @@ export default function App() {
     };
   }, []);
 
-  // Debounced unified search (transit routes + stops + official HK Gov ALS buildings/landmarks)
+  // Load dataset health & FCM server config on-demand when Notifications or Traffic drawer opens
   useEffect(() => {
-    let cancelled = false;
+    if ((!notifOpen && !trafficOpen) || datasets.length > 0) return;
+    void api
+      .getHealth()
+      .then((h) => {
+        setDatasets(h.datasets);
+        setServerFcmConfigured(h.notifications.fcmServerConfigured);
+      })
+      .catch(() => undefined);
+  }, [notifOpen, trafficOpen, datasets.length]);
+
+  const isIdleTouchHome =
+    uiMode === 'touch' &&
+    !touchBrowseActive &&
+    !routeDetail &&
+    !isLoadingRoute &&
+    !selectedStop &&
+    !nearbyStops &&
+    !query.trim() &&
+    modeFilter === 'ALL';
+
+  // Debounced unified search with AbortController (skips unnecessary cold-start /api/search when idle on Touch Home Hub!)
+  useEffect(() => {
+    if (isIdleTouchHome) return;
+
+    const controller = new AbortController();
     const trimmed = query.trim();
     if (trimmed.length < 2) {
       setPlaceResults([]);
@@ -270,27 +289,29 @@ export default function App() {
       setIsSearching(true);
       try {
         const [res, placesRes] = await Promise.all([
-          api.search(query, modeFilter, 30),
+          api.search(query, modeFilter, 30, controller.signal),
           trimmed.length >= 2
-            ? api.searchPlaces(trimmed).catch(() => ({ places: [] as HkPlaceDestination[] }))
+            ? api
+                .searchPlaces(trimmed, controller.signal)
+                .catch(() => ({ places: [] as HkPlaceDestination[] }))
             : Promise.resolve({ places: [] as HkPlaceDestination[] }),
         ]);
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setSearchResult(res);
           setPlaceResults(placesRes.places);
         }
       } catch {
-        // ignore transient search errors
+        // ignore aborted or transient search errors
       } finally {
-        if (!cancelled) setIsSearching(false);
+        if (!controller.signal.aborted) setIsSearching(false);
       }
-    }, query ? 200 : 0);
+    }, query ? 180 : 0);
 
     return () => {
-      cancelled = true;
+      controller.abort();
       window.clearTimeout(timer);
     };
-  }, [query, modeFilter]);
+  }, [query, modeFilter, isIdleTouchHome]);
 
   // Load live traffic on demand when layer or drawer opens
   const loadTraffic = useCallback(async () => {
@@ -350,7 +371,7 @@ export default function App() {
           lineCode: activeRoute?.route.mode === 'MTR' ? activeRoute.route.route : stop.lineCode,
         });
         setStopEta(res);
-        setRefreshCountdown(20);
+        setEtaUpdatedAt(Date.now());
       } catch (err) {
         console.warn('ETA fetch failed:', err);
       } finally {
@@ -373,21 +394,19 @@ export default function App() {
     }
   }, []);
 
-  // Auto-refresh ETA + Live Route Dynamics every 20 seconds when a stop or route is active
+  // Visibility-aware 20-second ETA + Live Route Dynamics refresh (eliminates 1Hz full-App re-renders!)
   useEffect(() => {
     if (!selectedStop && !routeDetail) return;
     const interval = window.setInterval(() => {
-      setRefreshCountdown((prev) => {
-        if (prev <= 1) {
-          if (selectedStop) void fetchCurrentEta(selectedStop, routeDetail);
-          if (routeDetail) void fetchRouteDynamics(routeDetail.route.id);
-          return 20;
-        }
-        return prev - 1;
-      });
-    }, 1000);
+      if (document.visibilityState === 'hidden') return;
+      if (selectedStop) void fetchCurrentEta(selectedStop, routeDetail);
+      if (routeDetail) void fetchRouteDynamics(routeDetail.route.id);
+      setEtaUpdatedAt(Date.now());
+    }, 20000);
     return () => window.clearInterval(interval);
   }, [selectedStop, routeDetail, fetchCurrentEta, fetchRouteDynamics]);
+
+  const handleUserMapDrag = useCallback(() => setFollowMe(false), [setFollowMe]);
 
   // Select a route by ID (fire route-detail AND route-live IN PARALLEL so dynamic corridor traffic loads immediately!)
   const handleSelectRouteById = useCallback(
@@ -926,7 +945,7 @@ export default function App() {
             showCameraLayer={showCameraLayer}
             userPosition={userPosition}
             followMe={followMe}
-            onUserMapDrag={() => setFollowMe(false)}
+            onUserMapDrag={handleUserMapDrag}
             walkRoute={walkRoute}
             pickLocationMode={pickLocationMode}
             onPickManualLocation={handlePickManualLocation}
@@ -956,7 +975,7 @@ export default function App() {
             showCameraLayer={showCameraLayer}
             userPosition={userPosition}
             followMe={followMe}
-            onUserMapDrag={() => setFollowMe(false)}
+            onUserMapDrag={handleUserMapDrag}
             walkRoute={walkRoute}
             pickLocationMode={pickLocationMode}
             onPickManualLocation={handlePickManualLocation}
@@ -1152,7 +1171,7 @@ export default function App() {
               onSelectDestinationStop={setDestinationStop}
               stopEta={stopEta}
               isLoadingEta={isLoadingEta}
-              refreshCountdown={refreshCountdown}
+              etaUpdatedAt={etaUpdatedAt}
               onRefreshEta={() => {
                 if (selectedStop) void fetchCurrentEta(selectedStop, routeDetail);
                 if (routeDetail) void fetchRouteDynamics(routeDetail.route.id);
@@ -1724,7 +1743,7 @@ export default function App() {
                   onSelectDestinationStop={setDestinationStop}
                   stopEta={stopEta}
                   isLoadingEta={isLoadingEta}
-                  refreshCountdown={refreshCountdown}
+                  etaUpdatedAt={etaUpdatedAt}
                   onRefreshEta={() => {
                     if (selectedStop) void fetchCurrentEta(selectedStop, routeDetail);
                     if (routeDetail) void fetchRouteDynamics(routeDetail.route.id);
@@ -1901,46 +1920,54 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* FCM + PWA NOTIFICATIONS DRAWER */}
-      <NotificationsDrawer
-        open={notifOpen}
-        onClose={() => setNotifOpen(false)}
-        permission={permission}
-        fcmToken={fcmToken}
-        fcmStatusMsg={fcmStatusMsg}
-        serverFcmConfigured={serverFcmConfigured}
-        firebaseConfig={firebaseConfig}
-        onSaveFirebaseConfig={handleSaveFirebaseConfig}
-        onEnableNotifications={handleEnableNotifications}
-        onSendTestPush={handleSendTestPush}
-        alerts={alerts}
-        onToggleAlert={handleToggleAlert}
-        onDeleteAlert={handleDeleteAlert}
-        canInstallPwa={Boolean(deferredPrompt)}
-        onInstallPwa={handleInstallPwa}
-      />
+      {/* FCM + PWA NOTIFICATIONS DRAWER (Lazy-loaded on demand!) */}
+      {notifOpen && (
+        <Suspense fallback={null}>
+          <NotificationsDrawer
+            open={notifOpen}
+            onClose={() => setNotifOpen(false)}
+            permission={permission}
+            fcmToken={fcmToken}
+            fcmStatusMsg={fcmStatusMsg}
+            serverFcmConfigured={serverFcmConfigured}
+            firebaseConfig={firebaseConfig}
+            onSaveFirebaseConfig={handleSaveFirebaseConfig}
+            onEnableNotifications={handleEnableNotifications}
+            onSendTestPush={handleSendTestPush}
+            alerts={alerts}
+            onToggleAlert={handleToggleAlert}
+            onDeleteAlert={handleDeleteAlert}
+            canInstallPwa={Boolean(deferredPrompt)}
+            onInstallPwa={handleInstallPwa}
+          />
+        </Suspense>
+      )}
 
-      {/* REAL-TIME ROAD TRAFFIC & OPEN DATA HEALTH DRAWER */}
-      <TrafficInsightsDrawer
-        open={trafficOpen}
-        onClose={() => setTrafficOpen(false)}
-        lang={lang}
-        traffic={traffic}
-        cameraCount={speedCameras.length}
-        datasets={datasets}
-        showTrafficLayer={showTrafficLayer}
-        onToggleTrafficLayer={handleToggleTrafficLayer}
-        showCameraLayer={showCameraLayer}
-        onToggleCameraLayer={handleToggleCameraLayer}
-        showMtrNetwork={showMtrNetwork}
-        onToggleMtrNetwork={() => setShowMtrNetwork((v) => !v)}
-        isLoadingTraffic={isLoadingTraffic}
-        onRefreshTraffic={() => void loadTraffic()}
-        onFocusDetector={(det: TrafficDetectorPoint) => {
-          setShowTrafficLayer(true);
-          setFocusPoint({ lat: det.lat, lng: det.lng, zoom: 16, ts: Date.now() });
-        }}
-      />
+      {/* REAL-TIME ROAD TRAFFIC & OPEN DATA HEALTH DRAWER (Lazy-loaded on demand!) */}
+      {trafficOpen && (
+        <Suspense fallback={null}>
+          <TrafficInsightsDrawer
+            open={trafficOpen}
+            onClose={() => setTrafficOpen(false)}
+            lang={lang}
+            traffic={traffic}
+            cameraCount={speedCameras.length}
+            datasets={datasets}
+            showTrafficLayer={showTrafficLayer}
+            onToggleTrafficLayer={handleToggleTrafficLayer}
+            showCameraLayer={showCameraLayer}
+            onToggleCameraLayer={handleToggleCameraLayer}
+            showMtrNetwork={showMtrNetwork}
+            onToggleMtrNetwork={() => setShowMtrNetwork((v) => !v)}
+            isLoadingTraffic={isLoadingTraffic}
+            onRefreshTraffic={() => void loadTraffic()}
+            onFocusDetector={(det: TrafficDetectorPoint) => {
+              setShowTrafficLayer(true);
+              setFocusPoint({ lat: det.lat, lng: det.lng, zoom: 16, ts: Date.now() });
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

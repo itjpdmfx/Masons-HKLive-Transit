@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -36,6 +36,7 @@ import type {
   UnifiedStop,
 } from '../../shared/types';
 import { MODE_META, UI_TEXT, getModeLabel, pickLang } from '../i18n';
+import { api } from '../services/api';
 import { LiveLineVisualizer } from './LiveLineVisualizer';
 import { VehicleSideIcon } from './VehicleSideIcon';
 import { bearingDeg, cardinalLabel, estimateWalkMinutes, haversineMeters, relativeAngleDeg } from '../utils/geo';
@@ -76,7 +77,7 @@ interface SearchAndRoutePanelProps {
   onSelectDestinationStop: (stop: UnifiedStop | null) => void;
   stopEta: StopEtaResponse | null;
   isLoadingEta: boolean;
-  refreshCountdown: number;
+  etaUpdatedAt: number;
   onRefreshEta: () => void;
   onSelectRoute: (route: UnifiedRoute) => void;
   onSelectRouteById: (routeId: string) => void;
@@ -114,6 +115,27 @@ function ModeIcon({ mode, className = 'w-3.5 h-3.5' }: { mode: TransportMode; cl
   if (mode === 'MTR' || mode === 'LRT') return <TrainFront className={className} />;
   if (mode === 'FERRY') return <Ship className={className} />;
   return <Bus className={className} />;
+}
+
+/**
+ * Isolated 1-second countdown leaf component so ticking the ETA timer NEVER re-renders <App>, <TransitMap3D>, or the stop list!
+ */
+function EtaCountdownSpan({ updatedAt, intervalSec = 20 }: { updatedAt: number; intervalSec?: number }) {
+  const [left, setLeft] = useState(() =>
+    Math.max(1, intervalSec - Math.floor((Date.now() - updatedAt) / 1000)),
+  );
+
+  useEffect(() => {
+    const sync = () => {
+      const elapsed = Math.floor((Date.now() - updatedAt) / 1000);
+      setLeft(Math.max(1, intervalSec - (elapsed % intervalSec)));
+    };
+    sync();
+    const timer = window.setInterval(sync, 1000);
+    return () => window.clearInterval(timer);
+  }, [updatedAt, intervalSec]);
+
+  return <span className="tabular-nums">{left}s</span>;
 }
 
 function MtrStationExitsDirectory({
@@ -239,7 +261,7 @@ export function SearchAndRoutePanel({
   onSelectDestinationStop,
   stopEta,
   isLoadingEta,
-  refreshCountdown,
+  etaUpdatedAt,
   onRefreshEta,
   onSelectRoute,
   onSelectRouteById,
@@ -283,6 +305,8 @@ export function SearchAndRoutePanel({
           {routeDetail?.oppositeRoute && (
             <button
               type="button"
+              onMouseEnter={() => api.prefetchRouteDetail(routeDetail.oppositeRoute!.id)}
+              onTouchStart={() => api.prefetchRouteDetail(routeDetail.oppositeRoute!.id)}
               onClick={() => onSelectRoute(routeDetail.oppositeRoute!)}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition cursor-pointer"
             >
@@ -408,7 +432,7 @@ export function SearchAndRoutePanel({
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1.5">
                         <Clock className="w-3 h-3" />
                         <span>
-                          {t.liveEta} · {refreshCountdown}s
+                          {t.liveEta} · <EtaCountdownSpan updatedAt={etaUpdatedAt} />
                         </span>
                       </p>
                     </div>
@@ -642,7 +666,7 @@ export function SearchAndRoutePanel({
                   );
 
                   return (
-                    <div key={`${stop.id}-${idx}`}>
+                    <div key={`${stop.id}-${idx}`} className="hk-virtual-row">
                       <div
                         className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-xl transition ${
                           isSelected
@@ -818,7 +842,7 @@ export function SearchAndRoutePanel({
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isLoadingEta ? 'animate-spin' : ''}`} />
-            <span>{refreshCountdown}s</span>
+            <EtaCountdownSpan updatedAt={etaUpdatedAt} />
           </button>
         </div>
 
